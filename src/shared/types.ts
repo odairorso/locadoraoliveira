@@ -12,7 +12,7 @@ export const ClienteSchema = z.object({
   cidade: z.string().optional(),
   estado: z.string().optional(),
   cep: z.string().optional(),
-  email: z.string().email("Email inválido"),
+  email: z.string().email("Email inválido").optional().or(z.literal("")),
   observacoes: z.string().optional().nullable(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
