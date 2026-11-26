@@ -244,6 +244,91 @@ function generateContractHTML(contractData) {
               </div>
             </div>
           </div>
+
+          <div style="page-break-before: always; margin-top: 40px; padding-top: 20px;">
+            <h2 style="text-align: center; font-size: 15px; font-weight: bold; margin-bottom: 16px; text-transform: uppercase;">
+              TERMO DE CIÊNCIA SOBRE O USO DE CÂMERAS DE MONITORAMENTO VEICULAR
+            </h2>
+
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 11px;">
+              <tbody>
+                <tr>
+                  <td style="border: 1px solid #000; padding: 6px 8px; font-weight: bold; width: 30%;">EMPRESA:</td>
+                  <td style="border: 1px solid #000; padding: 6px 8px;">L DOS SANTOS DE OLIVEIRA LTDA (Oliveira Veículos)</td>
+                </tr>
+                <tr>
+                  <td style="border: 1px solid #000; padding: 6px 8px; font-weight: bold;">CNPJ:</td>
+                  <td style="border: 1px solid #000; padding: 6px 8px;">17.909.442/0001-58</td>
+                </tr>
+                <tr>
+                  <td style="border: 1px solid #000; padding: 6px 8px; font-weight: bold;">MOTORISTA / LOCATÁRIO:</td>
+                  <td style="border: 1px solid #000; padding: 6px 8px;">${contractData?.cliente_nome || '________________________________________________'}</td>
+                </tr>
+                <tr>
+                  <td style="border: 1px solid #000; padding: 6px 8px; font-weight: bold;">${contractData?.cliente_tipo_doc || 'CPF'}:</td>
+                  <td style="border: 1px solid #000; padding: 6px 8px;">${contractData?.cliente_cpf_cnpj || '________________________________________________'}</td>
+                </tr>
+                <tr>
+                  <td style="border: 1px solid #000; padding: 6px 8px; font-weight: bold;">PLACA DO VEÍCULO:</td>
+                  <td style="border: 1px solid #000; padding: 6px 8px;">${contractData?.veiculo_placa || '____________________'} (${contractData?.veiculo_marca || ''} ${contractData?.veiculo_modelo || ''})</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <h3 style="margin: 14px 0 6px 0; font-weight: bold;">1. DA CIÊNCIA DO MONITORAMENTO</h3>
+            <p style="margin: 6px 0; text-align: justify;">
+              Declaro estar ciente de que o veículo utilizado para o desempenho das minhas atividades profissionais ou locação está equipado com sistema de monitoramento por câmeras, podendo realizar captação e gravação de imagens do ambiente interno da cabine e da área externa do veículo, conforme a configuração dos equipamentos instalados.
+            </p>
+
+            <h3 style="margin: 14px 0 6px 0; font-weight: bold;">2. DA FINALIDADE DO MONITORAMENTO</h3>
+            <p style="margin: 6px 0; text-align: justify;">
+              Estou ciente de que o sistema de videomonitoramento tem como objetivos:
+            </p>
+            <ul style="margin: 6px 0 10px 20px; padding-left: 12px;">
+              <li>Promover maior segurança durante as viagens e atividades profissionais;</li>
+              <li>Prevenir acidentes e identificar situações de risco;</li>
+              <li>Proteger o patrimônio da empresa, dos motoristas e de terceiros;</li>
+              <li>Acompanhar as condições de condução do veículo;</li>
+              <li>Auxiliar na apuração de ocorrências e incidentes;</li>
+              <li>Contribuir para a melhoria da operação e da segurança no trânsito.</li>
+            </ul>
+
+            <h3 style="margin: 14px 0 6px 0; font-weight: bold;">3. DO TRATAMENTO DAS IMAGENS</h3>
+            <p style="margin: 6px 0; text-align: justify;">
+              Estou ciente de que as imagens captadas poderão ser transmitidas e armazenadas em plataforma de monitoramento, com acesso restrito às pessoas autorizadas pela empresa, sendo utilizadas exclusivamente para finalidades legítimas relacionadas à segurança, à gestão da frota e às atividades profissionais, observando a legislação aplicável, especialmente a Lei Geral de Proteção de Dados Pessoais (LGPD – Lei nº 13.709/2018).
+            </p>
+
+            <h3 style="margin: 14px 0 6px 0; font-weight: bold;">4. DA DECLARAÇÃO DE CIÊNCIA</h3>
+            <p style="margin: 6px 0; text-align: justify;">
+              Declaro que recebi as informações sobre a existência e a finalidade do sistema de videomonitoramento instalado no veículo que utilizo, tive oportunidade de esclarecer minhas dúvidas e estou ciente de que poderei ser filmado durante a utilização do veículo.
+            </p>
+            <p style="margin: 8px 0; text-align: justify;">
+              Por estar ciente das informações acima, assino o presente documento.
+            </p>
+
+            <p style="margin: 18px 0 12px 0;">
+              <strong>LOCAL E DATA:</strong> Naviraí - MS, ${contractData?.data_atual_formatted || '____/____/________'}
+            </p>
+
+            <div style="margin-top: 36px;">
+              <div style="text-align: center; margin-bottom: 36px;">
+                <div style="border-top: 1px solid black; padding-top: 5px; margin-top: 20px; display: inline-block; min-width: 320px;">
+                  <strong>ASSINATURA DO MOTORISTA / LOCATÁRIO</strong><br />
+                  ${contractData?.cliente_nome || ''}
+                </div>
+              </div>
+              <div style="text-align: center;">
+                <div style="border-top: 1px solid black; padding-top: 5px; margin-top: 20px; display: inline-block; min-width: 320px;">
+                  <strong>ASSINATURA DO REPRESENTANTE DA EMPRESA</strong><br />
+                  L dos Santos de Oliveira Ltda
+                </div>
+              </div>
+            </div>
+
+            <p style="margin-top: 24px; font-size: 10px; text-align: justify; color: #333;">
+              <strong>Observação:</strong> Este termo registra a ciência do motorista e não substitui a avaliação da base legal e das demais obrigações aplicáveis ao tratamento de imagens e, quando houver, áudio, nos termos da LGPD. Recomenda-se validação pelo departamento jurídico da empresa.
+            </p>
+          </div>
         </div>
       </div>
     </body>

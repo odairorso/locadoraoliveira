@@ -39,7 +39,7 @@ function normalizePayloadForSchema(body, { docColumn, tipoField }) {
   // devem vir do corpo da requisição)
   const ALLOWED_FIELDS = new Set([
     'nome', 'celular', 'email', 'endereco', 'bairro', 'cidade', 'estado', 'cep',
-    'cpf_cnpj', 'cpf', 'documento', 'cnpj', 'tipo_pessoa', 'tipo_documento', 'user_id',
+    'observacoes', 'cpf_cnpj', 'cpf', 'documento', 'cnpj', 'tipo_pessoa', 'tipo_documento', 'user_id',
   ]);
 
   const payload = {};

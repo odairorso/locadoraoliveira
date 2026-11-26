@@ -13,6 +13,7 @@ export const ClienteSchema = z.object({
   estado: z.string().optional(),
   cep: z.string().optional(),
   email: z.string().email("Email inválido"),
+  observacoes: z.string().optional().nullable(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });

@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Search, Plus, Edit, Trash2, Phone, Mail, MapPin, Building2, User, X, Check } from 'lucide-react';
+import { Search, Plus, Edit, Trash2, Phone, Mail, MapPin, Building2, User, X, Check, FileText } from 'lucide-react';
 import { useApi, useMutation } from '@/react-app/hooks/useApi';
 import LoadingSpinner from '@/react-app/components/LoadingSpinner';
 import ErrorMessage from '@/react-app/components/ErrorMessage';
@@ -17,6 +17,7 @@ const FORM_DEFAULTS: ClienteCreate = {
   estado: 'MS',
   cep: '',
   email: '',
+  observacoes: '',
 };
 
 export default function ClientesPage() {
@@ -33,7 +34,7 @@ export default function ClientesPage() {
 
   const isLoading = creating || updating || deleting;
 
-  const normalize = (text: string | null | undefined) => 
+  const normalize = (text: string | null | undefined) =>
     (text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
   // Contadores para os filtros
@@ -52,7 +53,7 @@ export default function ClientesPage() {
 
   const filteredClientes = useMemo(() => {
     if (!clientes || !Array.isArray(clientes)) return [];
-    
+
     let list = clientes;
     if (tipoFilter !== 'todos') {
       list = list.filter(c => {
@@ -73,6 +74,7 @@ export default function ClientesPage() {
       const email = normalize(c.email);
       const cidade = normalize(c.cidade);
       const bairro = normalize(c.bairro);
+      const obs = normalize(c.observacoes);
 
       const docDigits = (c.cpf_cnpj || (c as any).documento || '').replace(/\D/g, '');
       const celDigits = (c.celular || '').replace(/\D/g, '');
@@ -84,6 +86,7 @@ export default function ClientesPage() {
         email.includes(term) ||
         cidade.includes(term) ||
         bairro.includes(term) ||
+        obs.includes(term) ||
         (digitsOnly.length >= 3 && (docDigits.includes(digitsOnly) || celDigits.includes(digitsOnly)))
       );
     });
@@ -108,7 +111,7 @@ export default function ClientesPage() {
   const handleEdit = (cliente: Cliente) => {
     const docDigits = (cliente.cpf_cnpj || (cliente as any).documento || '').replace(/\D/g, '');
     const isPj = cliente.tipo_pessoa === 'pj' || (cliente as any).tipo_documento?.toString().toLowerCase() === 'cnpj' || docDigits.length > 11;
-    
+
     setEditingClient(cliente);
     setFormData({
       nome: cliente.nome,
@@ -121,6 +124,7 @@ export default function ClientesPage() {
       estado: cliente.estado || 'MS',
       cep: cliente.cep || '',
       email: cliente.email || '',
+      observacoes: cliente.observacoes || '',
     });
     setShowForm(true);
   };
@@ -196,11 +200,10 @@ export default function ClientesPage() {
         <div className="flex bg-slate-900/90 border border-slate-800 p-1 rounded-2xl shadow-lg flex-shrink-0">
           <button
             onClick={() => setTipoFilter('todos')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${
-              tipoFilter === 'todos'
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${tipoFilter === 'todos'
                 ? 'bg-blue-600 text-white shadow-md'
                 : 'text-slate-400 hover:text-white'
-            }`}
+              }`}
           >
             <span>Todos</span>
             <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/30 text-white">
@@ -209,11 +212,10 @@ export default function ClientesPage() {
           </button>
           <button
             onClick={() => setTipoFilter('pf')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${
-              tipoFilter === 'pf'
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${tipoFilter === 'pf'
                 ? 'bg-blue-600 text-white shadow-md'
                 : 'text-slate-400 hover:text-white'
-            }`}
+              }`}
           >
             <User className="w-3.5 h-3.5" />
             <span>Pessoa Física</span>
@@ -223,11 +225,10 @@ export default function ClientesPage() {
           </button>
           <button
             onClick={() => setTipoFilter('pj')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${
-              tipoFilter === 'pj'
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${tipoFilter === 'pj'
                 ? 'bg-indigo-600 text-white shadow-md'
                 : 'text-slate-400 hover:text-white'
-            }`}
+              }`}
           >
             <Building2 className="w-3.5 h-3.5" />
             <span>Empresas / CNPJ</span>
@@ -258,8 +259,8 @@ export default function ClientesPage() {
               <h3 className="text-sm font-bold flex items-center space-x-2">
                 {formData.tipo_pessoa === 'pj' ? <Building2 className="w-4 h-4" /> : <User className="w-4 h-4" />}
                 <span>
-                  {editingClient 
-                    ? `Editar ${formData.tipo_pessoa === 'pj' ? 'Empresa / CNPJ' : 'Cliente'}` 
+                  {editingClient
+                    ? `Editar ${formData.tipo_pessoa === 'pj' ? 'Empresa / CNPJ' : 'Cliente'}`
                     : `Cadastrar Novo ${formData.tipo_pessoa === 'pj' ? 'Cliente CNPJ' : 'Cliente'}`}
                 </span>
               </h3>
@@ -283,11 +284,10 @@ export default function ClientesPage() {
                         cpf_cnpj: formatCPF(numbers)
                       });
                     }}
-                    className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 ${
-                      formData.tipo_pessoa === 'pf'
+                    className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 ${formData.tipo_pessoa === 'pf'
                         ? 'bg-blue-600 text-white shadow-md'
                         : 'text-slate-400 hover:text-white'
-                    }`}
+                      }`}
                   >
                     <User className="w-3.5 h-3.5" />
                     <span>Pessoa Física (CPF)</span>
@@ -303,11 +303,10 @@ export default function ClientesPage() {
                         cpf_cnpj: formatCNPJ(numbers)
                       });
                     }}
-                    className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 ${
-                      formData.tipo_pessoa === 'pj'
+                    className={`py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 ${formData.tipo_pessoa === 'pj'
                         ? 'bg-indigo-600 text-white shadow-md'
                         : 'text-slate-400 hover:text-white'
-                    }`}
+                      }`}
                   >
                     <Building2 className="w-3.5 h-3.5" />
                     <span>Pessoa Jurídica (CNPJ)</span>
@@ -411,6 +410,18 @@ export default function ClientesPage() {
                 </div>
               </div>
 
+              {/* Referência / Observação */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Referência / Observação</label>
+                <textarea
+                  rows={2}
+                  className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-blue-500 resize-y"
+                  value={formData.observacoes || ''}
+                  onChange={(e) => setFormData({ ...formData, observacoes: e.target.value })}
+                  placeholder="Ex: Ponto de referência, telefone de recado, observações do cliente..."
+                />
+              </div>
+
               {/* Botoes de Acao */}
               <div className="flex justify-end space-x-2 pt-3 border-t border-slate-800">
                 <button
@@ -461,24 +472,21 @@ export default function ClientesPage() {
               return (
                 <div
                   key={cliente.id}
-                  className={`border rounded-2xl p-4 bg-slate-900/90 shadow-xl backdrop-blur-xl transition-all ${
-                    isPj 
-                      ? 'border-indigo-900/50 hover:border-indigo-600/50 bg-gradient-to-r from-slate-900/90 via-indigo-950/20 to-slate-900/90' 
+                  className={`border rounded-2xl p-4 bg-slate-900/90 shadow-xl backdrop-blur-xl transition-all ${isPj
+                      ? 'border-indigo-900/50 hover:border-indigo-600/50 bg-gradient-to-r from-slate-900/90 via-indigo-950/20 to-slate-900/90'
                       : 'border-slate-800/80 hover:border-slate-700'
-                  }`}
+                    }`}
                 >
                   <div className="flex justify-between items-start">
                     <div className="flex-1 min-w-0 pr-3">
                       <div className="flex items-center space-x-2.5 mb-2">
-                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                          isPj ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30' : 'bg-blue-600/20 text-blue-400 border border-blue-500/30'
-                        }`}>
+                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${isPj ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/30' : 'bg-blue-600/20 text-blue-400 border border-blue-500/30'
+                          }`}>
                           {isPj ? <Building2 className="h-4 w-4" /> : <User className="h-4 w-4" />}
                         </div>
                         <h3 className="text-sm sm:text-base font-bold text-white truncate">{cliente.nome}</h3>
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide flex-shrink-0 ${
-                          isPj ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' : 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                        }`}>
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide flex-shrink-0 ${isPj ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' : 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                          }`}>
                           {isPj ? 'PJ / CNPJ' : 'PF / CPF'}
                         </span>
                       </div>
@@ -506,6 +514,12 @@ export default function ClientesPage() {
                           <div className="flex items-start space-x-2 text-slate-400 col-span-full">
                             <MapPin className="h-3.5 w-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
                             <span className="truncate">{cliente.endereco}, {cliente.bairro || 'Centro'} - {cliente.cidade || 'Naviraí'}/{cliente.estado || 'MS'}</span>
+                          </div>
+                        )}
+                        {cliente.observacoes && (
+                          <div className="flex items-start space-x-2 text-amber-300/90 col-span-full bg-amber-500/5 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                            <FileText className="h-3.5 w-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+                            <span className="break-words">{cliente.observacoes}</span>
                           </div>
                         )}
                       </div>
