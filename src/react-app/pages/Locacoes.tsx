@@ -347,7 +347,7 @@ export default function LocacoesPage() {
       setPdfFeedback(null);
       const data = await buildContractData(locacao);
       setContractData(data);
-      const filename = downloadContractPdf(data);
+      const filename = await downloadContractPdf(data);
       setPdfFeedback(`PDF salvo: ${filename}`);
     } catch (error) {
       console.error('Erro ao gerar PDF do contrato:', error);
@@ -357,11 +357,11 @@ export default function LocacoesPage() {
     }
   };
 
-  const handleDownloadCurrentPdf = () => {
+  const handleDownloadCurrentPdf = async () => {
     if (!contractData) return;
     try {
       setIsGeneratingPdf(true);
-      const filename = downloadContractPdf(contractData);
+      const filename = await downloadContractPdf(contractData);
       setPdfFeedback(`PDF salvo: ${filename}`);
     } catch (error) {
       console.error('Erro ao baixar PDF:', error);

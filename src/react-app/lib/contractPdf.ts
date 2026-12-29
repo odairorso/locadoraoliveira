@@ -1,4 +1,7 @@
 import { jsPDF } from 'jspdf';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 
 export interface ContractPdfData {
   cliente_nome: string;
@@ -42,6 +45,7 @@ export function buildContractPdf(data: ContractPdfData): {
   blob: Blob;
   file: File;
   filename: string;
+  base64: string;
 } {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -435,9 +439,11 @@ export function buildContractPdf(data: ContractPdfData): {
   const platePart = sanitizeFilePart(data.veiculo_placa || 'Veiculo');
   const filename = `Contrato_${clientPart}_${platePart}.pdf`;
   const blob = doc.output('blob');
+  const dataUri = doc.output('datauristring');
+  const base64 = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
   const file = new File([blob], filename, { type: 'application/pdf' });
 
-  return { blob, file, filename };
+  return { blob, file, filename, base64 };
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -454,8 +460,43 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   }, 1500);
 }
 
-export function downloadContractPdf(data: ContractPdfData): string {
-  const { blob, filename } = buildContractPdf(data);
+async function saveAndShareNativePdf(
+  base64: string,
+  filename: string,
+  title: string,
+  text: string
+): Promise<'shared' | 'cancelled'> {
+  const written = await Filesystem.writeFile({
+    path: filename,
+    data: base64,
+    directory: Directory.Cache,
+  });
+  try {
+    await Share.share({
+      title,
+      text,
+      url: written.uri,
+      dialogTitle: 'Enviar contrato PDF',
+    });
+    return 'shared';
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/cancel/i.test(msg)) return 'cancelled';
+    throw err;
+  }
+}
+
+export async function downloadContractPdf(data: ContractPdfData): Promise<string> {
+  const { blob, filename, base64 } = buildContractPdf(data);
+  if (Capacitor.isNativePlatform()) {
+    await saveAndShareNativePdf(
+      base64,
+      filename,
+      `Contrato - ${data.cliente_nome}`,
+      `Contrato de locação ${data.veiculo_marca} ${data.veiculo_modelo} (${data.veiculo_placa})`
+    );
+    return filename;
+  }
   triggerBlobDownload(blob, filename);
   return filename;
 }
@@ -463,8 +504,12 @@ export function downloadContractPdf(data: ContractPdfData): string {
 export async function shareContractPdfToWhatsApp(
   data: ContractPdfData
 ): Promise<'shared' | 'downloaded_and_whatsapp' | 'cancelled'> {
-  const { blob, file, filename } = buildContractPdf(data);
+  const { blob, file, filename, base64 } = buildContractPdf(data);
   const caption = `Olá ${data.cliente_nome}! Segue o contrato de locação do veículo ${data.veiculo_marca} ${data.veiculo_modelo} (${data.veiculo_placa}) — Oliveira Veículos.`;
+
+  if (Capacitor.isNativePlatform()) {
+    return saveAndShareNativePdf(base64, filename, `Contrato - ${data.cliente_nome}`, caption);
+  }
 
   const nav = navigator as Navigator & {
     canShare?: (shareData?: ShareData) => boolean;
