@@ -1,0 +1,672 @@
+import crypto from 'crypto';
+import { createClient } from '@supabase/supabase-js';
+import {
+  generateContractPdfBuffer,
+  formatCurrencyBRL,
+  formatDateBR,
+} from './contractPdfServer.mjs';
+
+const PUBLIC_BASE_URL = (process.env.PUBLIC_APP_URL || 'https://oliveiraaluguelcarros.com.br').replace(/\/+$/, '');
+
+function safeEqual(a, b) {
+  const sA = String(a || '');
+  const sB = String(b || '');
+  if (!sA || !sB || sA.length !== sB.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(sA), Buffer.from(sB));
+}
+
+function getMuseTokenFromEnv() {
+  return String(process.env.OLIVEIRA_MUSE_TOKEN || '').trim();
+}
+
+function getProvidedToken(request) {
+  const auth = String(request?.headers?.authorization || request?.headers?.Authorization || '');
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const header = String(request?.headers?.['x-muse-token'] || request?.headers?.['X-Muse-Token'] || '').trim();
+  return bearer || header;
+}
+
+function isAuthorizedMuse(request) {
+  const expected = getMuseTokenFromEnv();
+  if (!expected) return { ok: false, status: 503, error: 'API do Muse desabilitada (OLIVEIRA_MUSE_TOKEN não configurado).' };
+  const provided = getProvidedToken(request);
+  if (!provided || !safeEqual(provided, expected)) {
+    return { ok: false, status: 401, error: 'Token do Muse inválido ou ausente.' };
+  }
+  return { ok: true };
+}
+
+export function signContractPdfId(locacaoId) {
+  const secret = getMuseTokenFromEnv();
+  if (!secret) return '';
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`contrato-pdf:${String(locacaoId)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function buildContractPdfUrl(locacaoId) {
+  const sig = signContractPdfId(locacaoId);
+  return `${PUBLIC_BASE_URL}/api/muse-contrato-pdf?id=${encodeURIComponent(String(locacaoId))}&sig=${sig}`;
+}
+
+function getAdminSupabase() {
+  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+  return createClient(url, key, { auth: { persistSession: false } });
+}
+
+function onlyDigits(s) {
+  return String(s || '').replace(/\D/g, '');
+}
+
+function todayISO() {
+  const now = new Date();
+  // Fuso MS (UTC-4)
+  const local = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+  return local.toISOString().slice(0, 10);
+}
+
+function parseDateISO(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return null;
+}
+
+function diffDays(startIso, endIso) {
+  const a = new Date(`${startIso}T12:00:00Z`);
+  const b = new Date(`${endIso}T12:00:00Z`);
+  const days = Math.round((b.getTime() - a.getTime()) / (24 * 60 * 60 * 1000));
+  return Math.max(1, days);
+}
+
+function formatCpfCnpj(value) {
+  const d = onlyDigits(value);
+  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+  return String(value || '');
+}
+
+async function fetchLocacaoCompleta(supabase, locacaoId) {
+  const { data: locacao, error } = await supabase
+    .from('locacoes')
+    .select('*')
+    .eq('id', locacaoId)
+    .maybeSingle();
+  if (error || !locacao) return null;
+
+  const [{ data: cliente }, { data: veiculo }] = await Promise.all([
+    locacao.cliente_id
+      ? supabase.from('clientes').select('*').eq('id', locacao.cliente_id).maybeSingle()
+      : Promise.resolve({ data: null }),
+    locacao.veiculo_id
+      ? supabase.from('veiculos').select('*').eq('id', locacao.veiculo_id).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  return { locacao, cliente, veiculo };
+}
+
+function assembleContractPdfData(locacao, cliente, veiculo) {
+  const docCliente = cliente?.cpf_cnpj || cliente?.documento || cliente?.cpf || '';
+  const tipoDoc = onlyDigits(docCliente).length > 11 ? 'CNPJ' : 'CPF';
+  const endCompleto = [
+    cliente?.endereco,
+    cliente?.bairro,
+    `${cliente?.cidade || 'Naviraí'} - ${cliente?.estado || 'MS'}`,
+    cliente?.cep ? `CEP ${cliente.cep}` : '',
+  ].filter(Boolean).join(', ') || 'Naviraí - MS';
+
+  return {
+    cliente_nome: cliente?.nome || locacao.cliente_nome || 'Cliente',
+    cliente_cpf_cnpj: formatCpfCnpj(docCliente) || 'Não informado',
+    cliente_tipo_doc: tipoDoc,
+    endereco_completo: endCompleto,
+    veiculo_marca: veiculo?.marca || '',
+    veiculo_modelo: veiculo?.modelo || 'Veículo',
+    veiculo_ano: veiculo?.ano || '',
+    veiculo_placa: veiculo?.placa || '',
+    valor_veiculo_formatted: formatCurrencyBRL(veiculo?.valor_veiculo || veiculo?.valor_mercado || veiculo?.valor_tabela || 0),
+    valor_diaria_formatted: formatCurrencyBRL(locacao.valor_diaria || 0),
+    valor_total_formatted: formatCurrencyBRL(locacao.valor_total || 0),
+    valor_caucao_formatted: formatCurrencyBRL(locacao.valor_caucao || 0),
+    valor_caucao_extenso: Number(locacao.valor_caucao || 0) > 0 ? `(caução de ${formatCurrencyBRL(locacao.valor_caucao)})` : '',
+    data_locacao_formatted: formatDateBR(locacao.data_locacao),
+    data_entrega_formatted: formatDateBR(locacao.data_entrega),
+    data_atual_formatted: new Date().toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'America/Campo_Grande' }),
+    observacoes: locacao.observacoes || '',
+  };
+}
+
+// ── GET /api/muse-contrato-pdf?id=<locacao_id>&sig=<hmac> ────────────────────
+export async function handleMuseContratoPdf(request, response) {
+  if (request.method !== 'GET') return response.status(405).json({ error: 'Use GET.' });
+
+  const id = String(request.query?.id || request.query?.locacao_id || '').trim();
+  const sig = String(request.query?.sig || '').trim();
+
+  if (!id) return response.status(400).json({ error: 'Informe o parâmetro id (locacao_id).' });
+
+  // Aceita token no header OU assinatura HMAC válida no link (para baixar direto no celular/WhatsApp)
+  const headerAuth = isAuthorizedMuse(request);
+  const expectedSig = signContractPdfId(id);
+  const sigValid = Boolean(expectedSig && sig && safeEqual(sig, expectedSig));
+
+  if (!headerAuth.ok && !sigValid) {
+    return response.status(401).json({ error: 'Link ou token inválido para baixar o contrato.' });
+  }
+
+  try {
+    const supabase = getAdminSupabase();
+    const full = await fetchLocacaoCompleta(supabase, id);
+    if (!full) return response.status(404).json({ error: `Locação #${id} não encontrada.` });
+
+    const pdfData = assembleContractPdfData(full.locacao, full.cliente, full.veiculo);
+    const { buffer, filename } = generateContractPdfBuffer(pdfData);
+
+    response.setHeader('Content-Type', 'application/pdf');
+    response.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    response.setHeader('Cache-Control', 'private, max-age=300');
+    return response.status(200).send(buffer);
+  } catch (e) {
+    console.error('[muse-contrato-pdf] erro:', e);
+    return response.status(500).json({ error: 'Erro ao gerar PDF do contrato.' });
+  }
+}
+
+// ── Roteador principal das rotas muse-* ──────────────────────────────────────
+export default async function museRouter(endpoint, request, response) {
+  if (endpoint === 'muse-contrato-pdf') {
+    return handleMuseContratoPdf(request, response);
+  }
+
+  const auth = isAuthorizedMuse(request);
+  if (!auth.ok) {
+    return response.status(auth.status).json({ success: false, error: auth.error });
+  }
+
+  const supabase = getAdminSupabase();
+  const body = request.body && typeof request.body === 'object' ? request.body : {};
+  const query = request.query || {};
+
+  try {
+    // 1. GET /api/muse-resumo — painel do dia/mês
+    if (endpoint === 'muse-resumo') {
+      const hoje = todayISO();
+      const inicioMes = `${hoje.slice(0, 7)}-01`;
+      const [{ data: veiculos }, { data: locacoes }, { data: movs }] = await Promise.all([
+        supabase.from('veiculos').select('id, marca, modelo, placa, ano, valor_diaria, status'),
+        supabase.from('locacoes').select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, status'),
+        supabase.from('movimentacoes').select('tipo, valor, data, descricao').gte('data', inicioMes),
+      ]);
+
+      const vList = veiculos || [];
+      const lList = locacoes || [];
+      const mList = movs || [];
+
+      const ativas = lList.filter((l) => l.status === 'ativa');
+      const atrasadas = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje);
+      const devolucaoHoje = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) === hoje);
+      const entradasMes = mList
+        .filter((m) => String(m.tipo || '').toLowerCase() === 'entrada')
+        .reduce((acc, m) => acc + Number(m.valor || 0), 0);
+
+      return response.json({
+        success: true,
+        data_referencia: hoje,
+        frota: {
+          total: vList.length,
+          disponiveis: vList.filter((v) => v.status === 'disponivel').length,
+          locados: vList.filter((v) => v.status === 'locado').length,
+          manutencao: vList.filter((v) => v.status === 'manutencao').length,
+          carros_livres: vList
+            .filter((v) => v.status === 'disponivel')
+            .map((v) => ({ id: v.id, veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(), placa: v.placa, diaria: Number(v.valor_diaria || 0) })),
+        },
+        locacoes: {
+          ativas: ativas.length,
+          devolucao_hoje: devolucaoHoje.length,
+          atrasadas: atrasadas.length,
+          lista_atrasadas: atrasadas.map((l) => ({
+            id: l.id,
+            veiculo_id: l.veiculo_id,
+            data_entrega: formatDateBR(l.data_entrega),
+            valor_total: Number(l.valor_total || 0),
+          })),
+        },
+        financeiro_mes: {
+          mes_referencia: hoje.slice(0, 7),
+          total_recebido_mes: Math.round(entradasMes * 100) / 100,
+          total_recebido_formatado: formatCurrencyBRL(entradasMes),
+        },
+      });
+    }
+
+    // 2. GET /api/muse-veiculos
+    if (endpoint === 'muse-veiculos') {
+      let reqDb = supabase
+        .from('veiculos')
+        .select('id, marca, modelo, ano, placa, cor, valor_diaria, valor_veiculo, status, tipo_operacao')
+        .order('status', { ascending: true })
+        .order('modelo', { ascending: true });
+
+      if (query.status) reqDb = reqDb.eq('status', String(query.status).toLowerCase());
+      const { data, error } = await reqDb;
+      if (error) throw error;
+
+      const busca = String(query.busca || '').trim().toLowerCase();
+      const filtered = busca
+        ? (data || []).filter((v) =>
+            `${v.marca} ${v.modelo} ${v.placa} ${v.cor}`.toLowerCase().includes(busca)
+          )
+        : (data || []);
+
+      return response.json({ success: true, total: filtered.length, veiculos: filtered });
+    }
+
+    // 3. GET /api/muse-clientes
+    if (endpoint === 'muse-clientes') {
+      const busca = String(query.busca || query.nome || query.cpf || '').trim();
+      const { data, error } = await supabase
+        .from('clientes')
+        .select('id, nome, tipo_pessoa, cpf_cnpj, celular, endereco, bairro, cidade, estado, cep, email, observacoes')
+        .order('id', { ascending: false })
+        .limit(200);
+      if (error) throw error;
+
+      const bLower = busca.toLowerCase();
+      const bDigits = onlyDigits(busca);
+      const filtered = busca
+        ? (data || []).filter((c) => {
+            const matchNome = String(c.nome || '').toLowerCase().includes(bLower);
+            const matchDoc = bDigits && onlyDigits(c.cpf_cnpj).includes(bDigits);
+            const matchTel = bDigits && onlyDigits(c.celular).includes(bDigits);
+            return matchNome || matchDoc || matchTel;
+          })
+        : (data || []).slice(0, 30);
+
+      return response.json({ success: true, total: filtered.length, clientes: filtered });
+    }
+
+    // 4. POST /api/muse-cadastrar-cliente — valida campos faltantes e avisa!
+    if (endpoint === 'muse-cadastrar-cliente') {
+      if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
+
+      const nome = String(body.nome || '').trim();
+      const cpfRaw = String(body.cpf_cnpj || body.cpf || body.documento || '').trim();
+      const cpfDigits = onlyDigits(cpfRaw);
+      const celular = String(body.celular || body.telefone || body.whatsapp || '').trim();
+      const endereco = String(body.endereco || '').trim();
+
+      const camposFaltantes = [];
+      if (!nome) camposFaltantes.push('nome completo');
+      if (cpfDigits.length !== 11 && cpfDigits.length !== 14) camposFaltantes.push('CPF (11 dígitos) ou CNPJ (14 dígitos)');
+      if (onlyDigits(celular).length < 10) camposFaltantes.push('celular/WhatsApp com DDD');
+      if (!endereco) camposFaltantes.push('endereço completo (rua e número)');
+
+      if (camposFaltantes.length > 0) {
+        return response.status(400).json({
+          success: false,
+          incompleto: true,
+          campos_faltantes: camposFaltantes,
+          mensagem: `Faltam dados obrigatórios para cadastrar o cliente: ${camposFaltantes.join(', ')}. Peça esses dados antes de cadastrar.`,
+        });
+      }
+
+      // Verifica se já existe pelo CPF/CNPJ
+      const { data: existentes } = await supabase
+        .from('clientes')
+        .select('id, nome, cpf_cnpj, celular, endereco, bairro, cidade, estado, cep, email')
+        .limit(500);
+
+      const jaExiste = (existentes || []).find((c) => onlyDigits(c.cpf_cnpj) === cpfDigits);
+      if (jaExiste && !body.atualizar_se_existir) {
+        return response.json({
+          success: true,
+          ja_cadastrado: true,
+          cliente: jaExiste,
+          mensagem: `Cliente ${jaExiste.nome} (ID ${jaExiste.id}) já está cadastrado.`,
+        });
+      }
+
+      const obsParts = [];
+      if (body.observacoes) obsParts.push(String(body.observacoes).trim());
+      if (body.cnh_numero) obsParts.push(`CNH: ${String(body.cnh_numero).trim()}`);
+      if (body.foto_cnh_url) obsParts.push(`Foto CNH: ${String(body.foto_cnh_url).trim()}`);
+
+      const payload = {
+        nome,
+        tipo_pessoa: cpfDigits.length === 14 ? 'pj' : 'pf',
+        cpf_cnpj: formatCpfCnpj(cpfDigits),
+        celular,
+        endereco,
+        bairro: String(body.bairro || '').trim() || null,
+        cidade: String(body.cidade || 'Naviraí').trim(),
+        estado: String(body.estado || 'MS').trim().toUpperCase().slice(0, 2),
+        cep: String(body.cep || '').trim() || null,
+        email: String(body.email || '').trim() || '',
+        observacoes: obsParts.join(' | ') || null,
+      };
+
+      const { data: saved, error } = jaExiste
+        ? await supabase.from('clientes').update(payload).eq('id', jaExiste.id).select().single()
+        : await supabase.from('clientes').insert(payload).select().single();
+
+      if (error) throw error;
+
+      return response.status(jaExiste ? 200 : 201).json({
+        success: true,
+        atualizado: Boolean(jaExiste),
+        cliente: saved,
+        mensagem: jaExiste
+          ? `Cadastro do cliente ${saved.nome} (ID ${saved.id}) atualizado com sucesso.`
+          : `Cliente ${saved.nome} cadastrado com sucesso (ID ${saved.id}).`,
+      });
+    }
+
+    // 5. GET /api/muse-locacoes
+    if (endpoint === 'muse-locacoes') {
+      const hoje = todayISO();
+      let reqDb = supabase
+        .from('locacoes')
+        .select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, valor_caucao, valor_seguro, status, observacoes, created_at')
+        .order('id', { ascending: false })
+        .limit(50);
+
+      if (query.status) reqDb = reqDb.eq('status', String(query.status).toLowerCase());
+      const { data: locacoes, error } = await reqDb;
+      if (error) throw error;
+
+      const [{ data: clientes }, { data: veiculos }] = await Promise.all([
+        supabase.from('clientes').select('id, nome, cpf_cnpj, celular'),
+        supabase.from('veiculos').select('id, marca, modelo, placa, ano'),
+      ]);
+
+      const cMap = new Map((clientes || []).map((c) => [c.id, c]));
+      const vMap = new Map((veiculos || []).map((v) => [v.id, v]));
+
+      let list = (locacoes || []).map((l) => {
+        const c = cMap.get(l.cliente_id);
+        const v = vMap.get(l.veiculo_id);
+        const entregaIso = String(l.data_entrega || '').slice(0, 10);
+        const atrasada = l.status === 'ativa' && entregaIso && entregaIso < hoje;
+        return {
+          ...l,
+          cliente_nome: c?.nome || null,
+          cliente_celular: c?.celular || null,
+          veiculo_nome: v ? `${v.marca} ${v.modelo} ${v.ano || ''}`.trim() : null,
+          veiculo_placa: v?.placa || null,
+          atrasada,
+          contrato_pdf_url: buildContractPdfUrl(l.id),
+        };
+      });
+
+      if (query.atrasadas === 'true') list = list.filter((l) => l.atrasada);
+      if (query.hoje === 'true') list = list.filter((l) => String(l.data_entrega || '').slice(0, 10) === hoje);
+      if (query.busca) {
+        const b = String(query.busca).toLowerCase();
+        list = list.filter((l) =>
+          `${l.cliente_nome || ''} ${l.veiculo_nome || ''} ${l.veiculo_placa || ''}`.toLowerCase().includes(b)
+        );
+      }
+
+      return response.json({ success: true, total: list.length, locacoes: list });
+    }
+
+    // 6. POST /api/muse-criar-locacao — cria locação + retorna link do PDF do contrato
+    if (endpoint === 'muse-criar-locacao') {
+      if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
+
+      const dataLocacao = parseDateISO(body.data_locacao || todayISO());
+      const dataEntrega = parseDateISO(body.data_entrega);
+      const faltando = [];
+
+      // Resolve cliente por id, cpf ou nome
+      let cliente = null;
+      if (body.cliente_id) {
+        const { data } = await supabase.from('clientes').select('*').eq('id', body.cliente_id).maybeSingle();
+        cliente = data;
+      } else if (body.cliente_cpf_cnpj || body.cliente_cpf || body.cliente_nome) {
+        const { data: todos } = await supabase.from('clientes').select('*').limit(500);
+        const cpfD = onlyDigits(body.cliente_cpf_cnpj || body.cliente_cpf);
+        const nomeB = String(body.cliente_nome || '').trim().toLowerCase();
+        cliente = (todos || []).find((c) =>
+          (cpfD && onlyDigits(c.cpf_cnpj) === cpfD) ||
+          (nomeB && String(c.nome || '').toLowerCase().includes(nomeB))
+        );
+      }
+      if (!cliente) faltando.push('cliente cadastrado (informe cliente_id, CPF ou cadastre primeiro)');
+
+      // Resolve veículo por id ou placa/modelo
+      let veiculo = null;
+      if (body.veiculo_id) {
+        const { data } = await supabase.from('veiculos').select('*').eq('id', body.veiculo_id).maybeSingle();
+        veiculo = data;
+      } else if (body.placa || body.veiculo) {
+        const { data: todosV } = await supabase.from('veiculos').select('*').limit(200);
+        const placaClean = String(body.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        const buscaV = String(body.veiculo || '').trim().toLowerCase();
+        veiculo = (todosV || []).find((v) =>
+          (placaClean && String(v.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === placaClean) ||
+          (buscaV && `${v.marca} ${v.modelo} ${v.placa}`.toLowerCase().includes(buscaV))
+        );
+      }
+      if (!veiculo) faltando.push('veículo válido (informe veiculo_id ou placa)');
+      if (!dataLocacao) faltando.push('data de saída (data_locacao)');
+      if (!dataEntrega) faltando.push('data prevista de devolução (data_entrega)');
+
+      if (faltando.length > 0) {
+        return response.status(400).json({
+          success: false,
+          incompleto: true,
+          campos_faltantes: faltando,
+          mensagem: `Faltam dados para abrir a locação: ${faltando.join(', ')}.`,
+        });
+      }
+
+      if (veiculo.status === 'locado' && !body.forcar) {
+        return response.status(409).json({
+          success: false,
+          error: `O veículo ${veiculo.marca} ${veiculo.modelo} (${veiculo.placa}) já está com status LOCADO.`,
+        });
+      }
+
+      const dias = diffDays(dataLocacao, dataEntrega);
+      const valorDiaria = Number(body.valor_diaria ?? veiculo.valor_diaria ?? 0);
+      if (!(valorDiaria > 0)) {
+        return response.status(400).json({
+          success: false,
+          incompleto: true,
+          campos_faltantes: ['valor_diaria'],
+          mensagem: 'Informe o valor da diária (valor_diaria).',
+        });
+      }
+      const valorTotal = Number(body.valor_total ?? (valorDiaria * dias));
+      const valorCaucao = Number(body.valor_caucao ?? 0);
+      const valorSeguro = Number(body.valor_seguro ?? 0);
+
+      const obsParts = [];
+      if (body.observacoes) obsParts.push(String(body.observacoes).trim());
+      if (body.km_saida) obsParts.push(`KM saída: ${body.km_saida}`);
+      if (body.responsavel) obsParts.push(`Lançado por: ${body.responsavel}`);
+
+      const { data: created, error } = await supabase
+        .from('locacoes')
+        .insert({
+          cliente_id: cliente.id,
+          veiculo_id: veiculo.id,
+          data_locacao: dataLocacao,
+          data_entrega: dataEntrega,
+          valor_diaria: valorDiaria,
+          valor_total: valorTotal,
+          valor_caucao: valorCaucao,
+          valor_seguro: valorSeguro,
+          status: 'ativa',
+          observacoes: obsParts.join(' | ') || null,
+        })
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      await supabase.from('veiculos').update({ status: 'locado' }).eq('id', veiculo.id);
+
+      const contratoPdfUrl = buildContractPdfUrl(created.id);
+
+      return response.status(201).json({
+        success: true,
+        locacao: created,
+        cliente: { id: cliente.id, nome: cliente.nome, celular: cliente.celular },
+        veiculo: { id: veiculo.id, nome: `${veiculo.marca} ${veiculo.modelo}`, placa: veiculo.placa },
+        dias,
+        valor_total_formatado: formatCurrencyBRL(valorTotal),
+        contrato_pdf_url: contratoPdfUrl,
+        mensagem: `Locação #${created.id} criada para ${cliente.nome} (${veiculo.marca} ${veiculo.modelo} ${veiculo.placa}, ${dias} dia(s), total ${formatCurrencyBRL(valorTotal)}). Link do contrato PDF pronto para enviar no WhatsApp ou subir no ZapSign: ${contratoPdfUrl}`,
+      });
+    }
+
+    // 7. POST /api/muse-finalizar-locacao — devolução + cálculo de atraso + pagamento opcional
+    if (endpoint === 'muse-finalizar-locacao') {
+      if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
+      const locacaoId = body.locacao_id || body.id;
+      if (!locacaoId) return response.status(400).json({ error: 'Informe locacao_id.' });
+
+      const full = await fetchLocacaoCompleta(supabase, locacaoId);
+      if (!full) return response.status(404).json({ error: `Locação #${locacaoId} não encontrada.` });
+
+      const dataDev = parseDateISO(body.data_devolucao || todayISO());
+      const prevista = String(full.locacao.data_entrega || '').slice(0, 10);
+      let diasAtraso = 0;
+      let valorAtraso = 0;
+      if (prevista && dataDev && dataDev > prevista) {
+        diasAtraso = diffDays(prevista, dataDev);
+        valorAtraso = Math.round(diasAtraso * Number(full.locacao.valor_diaria || 0) * 100) / 100;
+      }
+
+      const obsExtra = [];
+      if (full.locacao.observacoes) obsExtra.push(full.locacao.observacoes);
+      if (body.km_devolucao) obsExtra.push(`KM devolução: ${body.km_devolucao}`);
+      if (body.avarias) obsExtra.push(`Avarias: ${body.avarias}`);
+      if (diasAtraso > 0) obsExtra.push(`Atraso: ${diasAtraso} dia(s) (${formatCurrencyBRL(valorAtraso)})`);
+      if (body.responsavel) obsExtra.push(`Finalizado por: ${body.responsavel}`);
+
+      const novoTotal = Number(body.valor_final ?? (Number(full.locacao.valor_total || 0) + valorAtraso));
+
+      const { data: updated, error } = await supabase
+        .from('locacoes')
+        .update({
+          status: 'finalizada',
+          valor_total: novoTotal,
+          observacoes: obsExtra.join(' | ') || null,
+        })
+        .eq('id', locacaoId)
+        .select()
+        .single();
+      if (error) throw error;
+
+      if (full.veiculo?.id) {
+        const novoStatusCarro = body.enviar_manutencao ? 'manutencao' : 'disponivel';
+        await supabase.from('veiculos').update({ status: novoStatusCarro }).eq('id', full.veiculo.id);
+      }
+
+      let pagamentoRegistrado = null;
+      if (body.registrar_pagamento || body.forma_pagamento) {
+        const valorPago = Number(body.valor_pago ?? novoTotal);
+        const forma = String(body.forma_pagamento || 'Pix').trim();
+        const recebidoPor = String(body.recebido_por || body.responsavel || 'Equipe').trim();
+        const { data: mov } = await supabase
+          .from('movimentacoes')
+          .insert({
+            tipo: 'entrada',
+            categoria: 'Locação',
+            descricao: `Locação #${locacaoId} - ${full.cliente?.nome || 'Cliente'} (${full.veiculo?.placa || ''}) [${forma} | Recebido por: ${recebidoPor}]`,
+            valor: valorPago,
+            data: dataDev,
+            locacao_id: Number(locacaoId),
+            veiculo_id: full.veiculo?.id || null,
+          })
+          .select()
+          .single();
+        pagamentoRegistrado = mov || { valor: valorPago, forma, recebido_por: recebidoPor };
+      }
+
+      const reciboWhatsApp = `✅ *RECIBO DE DEVOLUÇÃO — OLIVEIRA VEÍCULOS*\nCliente: ${full.cliente?.nome || ''}\nVeículo: ${full.veiculo?.marca || ''} ${full.veiculo?.modelo || ''} (${full.veiculo?.placa || ''})\nPeríodo: ${formatDateBR(full.locacao.data_locacao)} a ${formatDateBR(dataDev)}\n${diasAtraso > 0 ? `Dias extras: ${diasAtraso} (${formatCurrencyBRL(valorAtraso)})\n` : ''}Total: *${formatCurrencyBRL(novoTotal)}*\n${body.forma_pagamento ? `Pagamento: ${body.forma_pagamento}\n` : ''}Obrigado pela preferência!`;
+
+      return response.json({
+        success: true,
+        locacao: updated,
+        dias_atraso: diasAtraso,
+        valor_atraso: valorAtraso,
+        total_final: novoTotal,
+        pagamento_registrado: pagamentoRegistrado,
+        recibo_whatsapp: reciboWhatsApp,
+      });
+    }
+
+    // 8. POST /api/muse-registrar-pagamento
+    if (endpoint === 'muse-registrar-pagamento') {
+      if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
+      const valor = Number(body.valor || 0);
+      if (!(valor > 0)) return response.status(400).json({ error: 'Informe um valor positivo.' });
+
+      const forma = String(body.forma_pagamento || 'Pix').trim();
+      const recebidoPor = String(body.recebido_por || body.responsavel || 'Equipe').trim();
+      const dataPag = parseDateISO(body.data || todayISO());
+      const locacaoId = body.locacao_id ? Number(body.locacao_id) : null;
+      const descricaoBase = String(body.descricao || (locacaoId ? `Pagamento Locação #${locacaoId}` : 'Recebimento Locação')).trim();
+
+      const { data: mov, error } = await supabase
+        .from('movimentacoes')
+        .insert({
+          tipo: 'entrada',
+          categoria: 'Locação',
+          descricao: `${descricaoBase} [${forma} | Recebido por: ${recebidoPor}]`,
+          valor,
+          data: dataPag,
+          locacao_id: locacaoId,
+          veiculo_id: body.veiculo_id ? Number(body.veiculo_id) : null,
+        })
+        .select()
+        .single();
+      if (error) throw error;
+
+      const reciboWhatsApp = `✅ *RECIBO DE PAGAMENTO — OLIVEIRA VEÍCULOS*\nReferente: ${descricaoBase}\nValor pago: *${formatCurrencyBRL(valor)}*\nForma: ${forma}\nData: ${formatDateBR(dataPag)}\nRecebido por: ${recebidoPor}`;
+
+      return response.status(201).json({
+        success: true,
+        movimentacao: mov,
+        recibo_whatsapp: reciboWhatsApp,
+      });
+    }
+
+    // 9. DELETE ou POST /api/muse-excluir-locacao
+    if (endpoint === 'muse-excluir-locacao') {
+      const locacaoId = query.id || body.locacao_id || body.id;
+      if (!locacaoId) return response.status(400).json({ error: 'Informe locacao_id.' });
+
+      const full = await fetchLocacaoCompleta(supabase, locacaoId);
+      if (!full) return response.status(404).json({ error: `Locação #${locacaoId} não encontrada.` });
+
+      const { error } = await supabase.from('locacoes').delete().eq('id', locacaoId);
+      if (error) throw error;
+
+      if (full.locacao.status === 'ativa' && full.veiculo?.id) {
+        await supabase.from('veiculos').update({ status: 'disponivel' }).eq('id', full.veiculo.id);
+      }
+
+      return response.json({
+        success: true,
+        mensagem: `Locação #${locacaoId} excluída com sucesso${full.veiculo ? ` e veículo ${full.veiculo.placa} liberado` : ''}.`,
+      });
+    }
+
+    return response.status(404).json({ success: false, error: `Rota Muse '${endpoint}' não encontrada.` });
+  } catch (error) {
+    console.error(`[${endpoint}] erro:`, error);
+    return response.status(500).json({ success: false, error: error?.message || 'Erro interno na API do Muse.' });
+  }
+}

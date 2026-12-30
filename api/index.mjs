@@ -13,6 +13,7 @@ import receitaPorVeiculoHandler from '../src/api-handlers/receita-por-veiculo.mj
 import locacoesIdHandler from '../src/api-handlers/locacoes-id.mjs';
 import manutencoesIdHandler from '../src/api-handlers/manutencoes-id.mjs';
 import vistoriasIdHandler from '../src/api-handlers/vistorias-id.mjs';
+import museRouter from '../src/api-handlers/muse.mjs';
 
 export default async function handler(request, response) {
   // CORS centralizado com allowlist de origens autorizadas.
@@ -49,7 +50,7 @@ export default async function handler(request, response) {
   }
 
   response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Info');
+  response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Info, X-Muse-Token');
 
   if (request.method === 'OPTIONS') {
     response.status(200).end();
@@ -118,7 +119,19 @@ export default async function handler(request, response) {
       
       case 'receita-por-veiculo':
         return await receitaPorVeiculoHandler(request, response);
-      
+
+      case 'muse-resumo':
+      case 'muse-veiculos':
+      case 'muse-clientes':
+      case 'muse-cadastrar-cliente':
+      case 'muse-locacoes':
+      case 'muse-criar-locacao':
+      case 'muse-finalizar-locacao':
+      case 'muse-registrar-pagamento':
+      case 'muse-excluir-locacao':
+      case 'muse-contrato-pdf':
+        return await museRouter(endpoint, request, response);
+
       default:
         return response.status(404).json({
           success: false,
