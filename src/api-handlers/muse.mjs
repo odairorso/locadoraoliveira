@@ -842,11 +842,18 @@ export default async function museRouter(endpoint, request, response) {
       if (!endereco) camposFaltantes.push('endereço completo (rua e número)');
 
       if (camposFaltantes.length > 0) {
+        const msgFalta = [
+          `⚠️ *Faltam dados para cadastrar o cliente:*`,
+          ...camposFaltantes.map((c) => `• ${c}`),
+          '',
+          `Me envie os dados que faltaram para concluir o cadastro.`,
+        ].join('\n');
         return response.status(400).json({
           success: false,
           incompleto: true,
           campos_faltantes: camposFaltantes,
           mensagem: `Faltam dados obrigatórios para cadastrar o cliente: ${camposFaltantes.join(', ')}. Peça esses dados antes de cadastrar.`,
+          mensagem_formatada_whatsapp: msgFalta,
         });
       }
 
@@ -867,12 +874,20 @@ export default async function museRouter(endpoint, request, response) {
 
       if (jaExiste && !body.atualizar_se_existir) {
         const motivo = jaExistePorDoc ? 'mesmo CPF/CNPJ' : 'mesmo nome completo';
+        const msgDup = [
+          `ℹ️ *Cliente já cadastrado (${motivo})*`,
+          `👤 Nome: *${jaExiste.nome}* (ID #${jaExiste.id})`,
+          `🪪 Documento: ${jaExiste.documento || 'não informado'}`,
+          `📱 Celular: ${jaExiste.celular || 'não informado'}`,
+          `✅ Não foi criado cadastro duplicado.`,
+        ].join('\n');
         return response.json({
           success: true,
           ja_cadastrado: true,
           motivo_duplicidade: motivo,
           cliente: { ...jaExiste, cpf_cnpj: jaExiste.documento },
           mensagem: `Cliente já cadastrado (${motivo}): ${jaExiste.nome} (ID ${jaExiste.id}, ${jaExiste.documento || 'sem doc'}). Não foi criado duplicado.`,
+          mensagem_formatada_whatsapp: msgDup,
         });
       }
 
@@ -910,6 +925,14 @@ export default async function museRouter(endpoint, request, response) {
 
       if (error) throw error;
 
+      const msgCad = [
+        `✅ *Cliente ${jaExiste ? 'Atualizado' : 'Cadastrado'} — Oliveira Veículos*`,
+        `👤 Nome: *${saved.nome}* (ID #${saved.id})`,
+        `🪪 ${saved.tipo_documento || 'CPF'}: ${saved.documento || '-'}`,
+        `📱 Celular: ${saved.celular || '-'}`,
+        `📍 Endereço: ${saved.endereco || '-'}${saved.cidade ? `, ${saved.cidade}/${saved.estado || 'MS'}` : ''}`,
+      ].join('\n');
+
       return response.status(jaExiste ? 200 : 201).json({
         success: true,
         atualizado: Boolean(jaExiste),
@@ -917,6 +940,7 @@ export default async function museRouter(endpoint, request, response) {
         mensagem: jaExiste
           ? `Cadastro do cliente ${saved.nome} (ID ${saved.id}) atualizado com sucesso.`
           : `Cliente ${saved.nome} cadastrado com sucesso (ID ${saved.id}).`,
+        mensagem_formatada_whatsapp: msgCad,
       });
     }
 
@@ -1204,6 +1228,7 @@ export default async function museRouter(endpoint, request, response) {
         total_final: novoTotal,
         pagamento_registrado: pagamentoRegistrado,
         recibo_whatsapp: reciboWhatsApp,
+        mensagem_formatada_whatsapp: reciboWhatsApp,
       });
     }
 
