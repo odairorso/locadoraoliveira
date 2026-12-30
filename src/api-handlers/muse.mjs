@@ -231,6 +231,55 @@ async function fetchDashboardFinanceiro(supabase, inicioMes) {
   };
 }
 
+async function calcularSaldoLocacao(supabase, locacao) {
+  if (!locacao?.id) return null;
+  const { data: movs } = await supabase
+    .from('movimentacoes_financeiras')
+    .select('id, tipo, categoria, valor, data_movimentacao, descricao')
+    .eq('locacao_id', Number(locacao.id))
+    .order('data_movimentacao', { ascending: true });
+
+  const lista = movs || [];
+  let totalPago = 0;
+  let caucaoRecebida = 0;
+  let caucaoDevolvida = 0;
+  let multas = 0;
+  let avarias = 0;
+
+  for (const m of lista) {
+    const val = Number(m.valor || 0);
+    const cat = String(m.categoria || '').toLowerCase();
+    const tipo = String(m.tipo || '').toLowerCase();
+    if (cat === 'caucao' && tipo === 'entrada') {
+      caucaoRecebida += val;
+    } else if (cat === 'devolucao_caucao' && tipo === 'saida') {
+      caucaoDevolvida += val;
+    } else if (tipo === 'entrada') {
+      totalPago += val;
+      if (cat === 'multa') multas += val;
+      if (cat === 'avaria') avarias += val;
+    }
+  }
+
+  const valorContrato = Number(locacao.valor_total || 0);
+  const saldoDevedor = Math.max(0, Math.round((valorContrato - totalPago) * 100) / 100);
+  const caucaoRetida = Math.max(0, Math.round((caucaoRecebida - caucaoDevolvida) * 100) / 100);
+
+  return {
+    locacao_id: locacao.id,
+    valor_contrato: valorContrato,
+    total_pago: Math.round(totalPago * 100) / 100,
+    saldo_devedor: saldoDevedor,
+    caucao_prevista: Number(locacao.valor_caucao || 0),
+    caucao_recebida: Math.round(caucaoRecebida * 100) / 100,
+    caucao_devolvida: Math.round(caucaoDevolvida * 100) / 100,
+    caucao_retida: caucaoRetida,
+    multas_pagas: Math.round(multas * 100) / 100,
+    avarias_pagas: Math.round(avarias * 100) / 100,
+    lancamentos: lista,
+  };
+}
+
 // ── Roteador principal das rotas muse-* ──────────────────────────────────────
 export default async function museRouter(endpoint, request, response) {
   if (endpoint === 'muse-contrato-pdf') {
@@ -267,17 +316,35 @@ export default async function museRouter(endpoint, request, response) {
       const atrasadas = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje);
       const devolucaoHoje = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) === hoje);
 
+      const carrosLivresList = vList
+        .filter((v) => v.status === 'disponivel')
+        .map((v) => ({ id: v.id, veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(), placa: v.placa, diaria: Number(v.valor_diaria || 0) }));
+
+      const resumoFormatado = [
+        `📋 *Resumo Oliveira Veículos — ${formatDateBR(hoje)}*`,
+        '',
+        `💰 *Financeiro (${hoje.slice(5, 7)}/${hoje.slice(0, 4)})*`,
+        `• Receita do mês: *${fin.receita_mes_formatada}*`,
+        `• Receita seguros: *${fin.receita_seguros_formatada}*`,
+        `• Saldo do caixa: *${fin.saldo_caixa_formatado}*`,
+        '',
+        `🚗 *Frota (${vList.length} veículos)*`,
+        `• ✅ Livres: *${carrosLivresList.length}* | 🔑 Locados: *${vList.filter((v) => v.status === 'locado').length}* | 🔧 Manutenção: *${vList.filter((v) => v.status === 'manutencao').length}*`,
+        `• 📄 Locações ativas: *${ativas.length}* | ⏰ Devolvem hoje: *${devolucaoHoje.length}* | 🚨 Atrasadas: *${atrasadas.length}*`,
+        ...(carrosLivresList.length > 0
+          ? ['', '🚘 *Carros livres agora:*', ...carrosLivresList.map((c) => `• ${c.veiculo} (${c.placa}) — ${formatCurrencyBRL(c.diaria)}/dia`)]
+          : []),
+      ].join('\n');
+
       return response.json({
         success: true,
         data_referencia: hoje,
         frota: {
           total: vList.length,
-          disponiveis: vList.filter((v) => v.status === 'disponivel').length,
+          disponiveis: carrosLivresList.length,
           locados: vList.filter((v) => v.status === 'locado').length,
           manutencao: vList.filter((v) => v.status === 'manutencao').length,
-          carros_livres: vList
-            .filter((v) => v.status === 'disponivel')
-            .map((v) => ({ id: v.id, veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(), placa: v.placa, diaria: Number(v.valor_diaria || 0) })),
+          carros_livres: carrosLivresList,
         },
         locacoes: {
           ativas: ativas.length,
@@ -325,6 +392,7 @@ export default async function museRouter(endpoint, request, response) {
           total_recebido_mes: fin.receita_mes,
           total_recebido_formatado: fin.receita_mes_formatada,
         },
+        mensagem_formatada_whatsapp: resumoFormatado,
       });
     }
 
@@ -408,6 +476,27 @@ export default async function museRouter(endpoint, request, response) {
           diaria: Number(v.valor_diaria || 0),
         }));
 
+      const alertasFormatado = [
+        `🔔 *Alertas do Dia — Oliveira Veículos (${formatDateBR(hoje)})*`,
+        '',
+        `⏰ *Devoluções hoje (${devolucoesHoje.length}):*`,
+        ...(devolucoesHoje.length > 0
+          ? devolucoesHoje.map((l) => `• #${l.id} *${l.cliente_nome}* (${l.cliente_celular || 'sem cel'}) — ${l.veiculo_nome} (${l.veiculo_placa}) — ${formatCurrencyBRL(l.valor_total)}`)
+          : ['• Nenhuma devolução prevista para hoje.']),
+        '',
+        `🚨 *Atrasadas (${atrasadas.length}):*`,
+        ...(atrasadas.length > 0
+          ? atrasadas.map((l) => `• #${l.id} *${l.cliente_nome}* (${l.cliente_celular || 'sem cel'}) — ${l.veiculo_placa} — venceu ${l.data_entrega} (*${l.dias_atraso}d atraso*) — ${formatCurrencyBRL(l.valor_total)}`)
+          : ['• Nenhuma locação atrasada! ✅']),
+        '',
+        `🚘 *Carros livres (${carrosLivres.length}):*`,
+        ...(carrosLivres.length > 0
+          ? carrosLivres.map((c) => `• ${c.veiculo} (${c.placa}) — ${formatCurrencyBRL(c.diaria)}/dia`)
+          : ['• Todos os carros estão locados/manutenção.']),
+        '',
+        `💰 *Caixa:* Receita mês *${fin.receita_mes_formatada}* | Seguros *${fin.receita_seguros_formatada}* | Saldo *${fin.saldo_caixa_formatado}*`,
+      ].join('\n');
+
       return response.json({
         success: true,
         data_referencia: hoje,
@@ -423,6 +512,7 @@ export default async function museRouter(endpoint, request, response) {
         atrasadas,
         pagamentos_pendentes: pagamentosPendentes,
         carros_livres: carrosLivres,
+        mensagem_formatada_whatsapp: alertasFormatado,
       });
     }
 
@@ -667,6 +757,27 @@ export default async function museRouter(endpoint, request, response) {
         });
       }
 
+      // Checagem de conflito de datas no calendário de locações ativas desse veículo
+      if (!body.forcar) {
+        const { data: conflitos } = await supabase
+          .from('locacoes')
+          .select('id, data_locacao, data_entrega, cliente_id')
+          .eq('veiculo_id', veiculo.id)
+          .eq('status', 'ativa')
+          .lte('data_locacao', dataEntrega)
+          .gte('data_entrega', dataLocacao);
+
+        if (conflitos && conflitos.length > 0) {
+          const c = conflitos[0];
+          return response.status(409).json({
+            success: false,
+            conflito_agenda: true,
+            locacao_conflitante: c,
+            error: `Conflito de agenda: o veículo ${veiculo.placa} já tem a locação ativa #${c.id} de ${formatDateBR(c.data_locacao)} a ${formatDateBR(c.data_entrega)}.`,
+          });
+        }
+      }
+
       const dias = diffDays(dataLocacao, dataEntrega);
       const valorDiaria = Number(body.valor_diaria ?? veiculo.valor_diaria ?? 0);
       if (!(valorDiaria > 0)) {
@@ -708,6 +819,15 @@ export default async function museRouter(endpoint, request, response) {
       await supabase.from('veiculos').update({ status: 'locado' }).eq('id', veiculo.id);
 
       const contratoPdfUrl = buildContractPdfUrl(created.id);
+      const reciboAbertura = [
+        `✅ *LOCAÇÃO CONFIRMADA — OLIVEIRA VEÍCULOS*`,
+        `🔹 Contrato: *#${created.id}*`,
+        `👤 Cliente: *${cliente.nome}*`,
+        `🚗 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})`,
+        `📅 Período: *${formatDateBR(dataLocacao)}* a *${formatDateBR(dataEntrega)}* (${dias} dia(s))`,
+        `💰 Valor total: *${formatCurrencyBRL(valorTotal)}* (diária ${formatCurrencyBRL(valorDiaria)})${valorCaucao > 0 ? `\n🔒 Caução: *${formatCurrencyBRL(valorCaucao)}*` : ''}`,
+        `📄 Contrato PDF: ${contratoPdfUrl}`,
+      ].join('\n');
 
       return response.status(201).json({
         success: true,
@@ -717,7 +837,9 @@ export default async function museRouter(endpoint, request, response) {
         dias,
         valor_total_formatado: formatCurrencyBRL(valorTotal),
         contrato_pdf_url: contratoPdfUrl,
-        mensagem: `Locação #${created.id} criada para ${cliente.nome} (${veiculo.marca} ${veiculo.modelo} ${veiculo.placa}, ${dias} dia(s), total ${formatCurrencyBRL(valorTotal)}). Link do contrato PDF pronto para enviar no WhatsApp ou subir no ZapSign: ${contratoPdfUrl}`,
+        recibo_whatsapp: reciboAbertura,
+        mensagem_formatada_whatsapp: reciboAbertura,
+        mensagem: `Locação #${created.id} criada para ${cliente.nome} (${veiculo.marca} ${veiculo.modelo} ${veiculo.placa}, ${dias} dia(s), total ${formatCurrencyBRL(valorTotal)}). Link do contrato PDF pronto: ${contratoPdfUrl}`,
       });
     }
 
@@ -799,39 +921,168 @@ export default async function museRouter(endpoint, request, response) {
       });
     }
 
-    // 8. POST /api/muse-registrar-pagamento
+    // 8. POST /api/muse-registrar-pagamento — suporta aluguel, parcial, caucao, devolucao_caucao, multa, avaria, seguro
     if (endpoint === 'muse-registrar-pagamento') {
       if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
       const valor = Number(body.valor || 0);
       if (!(valor > 0)) return response.status(400).json({ error: 'Informe um valor positivo.' });
 
+      const tipoLancamento = String(body.tipo_lancamento || body.categoria || 'aluguel').trim().toLowerCase();
+      const mapTipo = {
+        aluguel: { tipo: 'entrada', categoria: 'locacao', rotulo: 'Aluguel' },
+        locacao: { tipo: 'entrada', categoria: 'locacao', rotulo: 'Aluguel' },
+        parcial: { tipo: 'entrada', categoria: 'parcial', rotulo: 'Pagamento Parcial' },
+        caucao: { tipo: 'entrada', categoria: 'caucao', rotulo: 'Caução Recebida' },
+        devolucao_caucao: { tipo: 'saida', categoria: 'devolucao_caucao', rotulo: 'Devolução de Caução' },
+        multa: { tipo: 'entrada', categoria: 'multa', rotulo: 'Multa' },
+        avaria: { tipo: 'entrada', categoria: 'avaria', rotulo: 'Avaria' },
+        seguro: { tipo: 'entrada', categoria: 'seguro', rotulo: 'Seguro' },
+      };
+      const cfg = mapTipo[tipoLancamento] || mapTipo.aluguel;
+
       const forma = String(body.forma_pagamento || 'Pix').trim();
       const recebidoPor = String(body.recebido_por || body.responsavel || 'Equipe').trim();
       const dataPag = parseDateISO(body.data || todayISO());
       const locacaoId = body.locacao_id ? Number(body.locacao_id) : null;
-      const descricaoBase = String(body.descricao || (locacaoId ? `Pagamento Locação #${locacaoId}` : 'Recebimento Locação')).trim();
+      const fullLoc = locacaoId ? await fetchLocacaoCompleta(supabase, locacaoId) : null;
+      const clienteId = body.cliente_id ? Number(body.cliente_id) : (fullLoc?.cliente?.id || null);
+      const descricaoBase = String(
+        body.descricao ||
+        (locacaoId
+          ? `${cfg.rotulo} — Locação #${locacaoId}${fullLoc?.cliente?.nome ? ` (${fullLoc.cliente.nome})` : ''}`
+          : cfg.rotulo)
+      ).trim();
 
       const { data: mov, error } = await supabase
         .from('movimentacoes_financeiras')
         .insert({
-          tipo: 'entrada',
-          categoria: 'locacao',
-          descricao: `${descricaoBase} [${forma} | Recebido por: ${recebidoPor}]`,
+          tipo: cfg.tipo,
+          categoria: cfg.categoria,
+          descricao: `${descricaoBase} [${forma} | ${cfg.tipo === 'saida' ? 'Pago por' : 'Recebido por'}: ${recebidoPor}]`,
           valor,
           data_movimentacao: dataPag,
           locacao_id: locacaoId,
-          cliente_id: body.cliente_id ? Number(body.cliente_id) : null,
+          cliente_id: clienteId,
+          observacoes: body.observacoes ? String(body.observacoes).trim() : null,
         })
         .select()
         .single();
       if (error) throw error;
 
-      const reciboWhatsApp = `✅ *RECIBO DE PAGAMENTO — OLIVEIRA VEÍCULOS*\nReferente: ${descricaoBase}\nValor pago: *${formatCurrencyBRL(valor)}*\nForma: ${forma}\nData: ${formatDateBR(dataPag)}\nRecebido por: ${recebidoPor}`;
+      const saldoLocacao = fullLoc?.locacao ? await calcularSaldoLocacao(supabase, fullLoc.locacao) : null;
+      const reciboWhatsApp = [
+        `✅ *RECIBO — OLIVEIRA VEÍCULOS*`,
+        `🔹 Tipo: *${cfg.rotulo}*`,
+        `📋 Referente: ${descricaoBase}`,
+        `💰 Valor: *${formatCurrencyBRL(valor)}* (${forma})`,
+        `📅 Data: ${formatDateBR(dataPag)}`,
+        `👤 ${cfg.tipo === 'saida' ? 'Devolvido por' : 'Recebido por'}: ${recebidoPor}`,
+        ...(saldoLocacao
+          ? [`📊 Saldo devedor da locação #${locacaoId}: *${formatCurrencyBRL(saldoLocacao.saldo_devedor)}*${saldoLocacao.caucao_retida > 0 ? ` | Caução retida: ${formatCurrencyBRL(saldoLocacao.caucao_retida)}` : ''}`]
+          : []),
+      ].join('\n');
 
       return response.status(201).json({
         success: true,
+        tipo_lancamento: tipoLancamento,
         movimentacao: mov,
+        saldo_locacao: saldoLocacao,
         recibo_whatsapp: reciboWhatsApp,
+        mensagem_formatada_whatsapp: reciboWhatsApp,
+      });
+    }
+
+    // 8B. GET /api/muse-saldo-locacao?id=<locacao_id> — saldo devedor e histórico de pagamentos da locação
+    if (endpoint === 'muse-saldo-locacao') {
+      const locacaoId = query.id || query.locacao_id;
+      if (!locacaoId) return response.status(400).json({ error: 'Informe id da locação.' });
+      const full = await fetchLocacaoCompleta(supabase, locacaoId);
+      if (!full) return response.status(404).json({ error: `Locação #${locacaoId} não encontrada.` });
+
+      const saldo = await calcularSaldoLocacao(supabase, full.locacao);
+      const msg = [
+        `💰 *Saldo da Locação #${locacaoId} — Oliveira Veículos*`,
+        `👤 Cliente: *${full.cliente?.nome || 'Cliente'}*`,
+        `🚗 Veículo: *${full.veiculo?.marca || ''} ${full.veiculo?.modelo || ''}* (${full.veiculo?.placa || ''})`,
+        `• Valor do contrato: *${formatCurrencyBRL(saldo.valor_contrato)}*`,
+        `• Total pago: *${formatCurrencyBRL(saldo.total_pago)}*`,
+        `• Saldo devedor: *${formatCurrencyBRL(saldo.saldo_devedor)}*`,
+        ...(saldo.caucao_recebida > 0 || saldo.caucao_prevista > 0
+          ? [`• Caução: recebida ${formatCurrencyBRL(saldo.caucao_recebida)} | devolvida ${formatCurrencyBRL(saldo.caucao_devolvida)} | retida *${formatCurrencyBRL(saldo.caucao_retida)}*`]
+          : []),
+      ].join('\n');
+
+      return response.json({
+        success: true,
+        saldo_locacao: saldo,
+        mensagem_formatada_whatsapp: msg,
+      });
+    }
+
+    // 8C. POST /api/muse-registrar-vistoria — foto do carro na saída ou devolução + km + avarias
+    if (endpoint === 'muse-registrar-vistoria') {
+      if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
+      const locacaoId = body.locacao_id ? Number(body.locacao_id) : null;
+      const full = locacaoId ? await fetchLocacaoCompleta(supabase, locacaoId) : null;
+
+      let veiculo = full?.veiculo || null;
+      if (!veiculo && (body.veiculo_id || body.placa)) {
+        if (body.veiculo_id) {
+          const { data } = await supabase.from('veiculos').select('*').eq('id', body.veiculo_id).maybeSingle();
+          veiculo = data;
+        } else if (body.placa) {
+          const { data: todosV } = await supabase.from('veiculos').select('*').limit(200);
+          const pClean = String(body.placa).replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+          veiculo = (todosV || []).find((v) => String(v.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === pClean);
+        }
+      }
+      if (!veiculo) {
+        return response.status(400).json({ success: false, error: 'Informe locacao_id ou placa/veiculo_id válido.' });
+      }
+
+      const rawTipo = String(body.tipo_vistoria || 'retirada').trim().toLowerCase();
+      const tipoVistoria = rawTipo.includes('dev') || rawTipo.includes('entrada') ? 'devolucao' : 'retirada';
+      const fotos = Array.isArray(body.fotos)
+        ? body.fotos.filter(Boolean)
+        : (body.foto_url ? [String(body.foto_url)] : []);
+
+      const { data: vistoria, error } = await supabase
+        .from('vistorias')
+        .insert({
+          locacao_id: locacaoId,
+          veiculo_id: veiculo.id,
+          cliente_id: full?.cliente?.id || (body.cliente_id ? Number(body.cliente_id) : null),
+          tipo_vistoria: tipoVistoria,
+          placa: veiculo.placa || String(body.placa || ''),
+          modelo: `${veiculo.marca || ''} ${veiculo.modelo || ''}`.trim(),
+          cor: veiculo.cor || '',
+          quilometragem: body.quilometragem !== undefined && body.quilometragem !== null ? Number(body.quilometragem) : null,
+          nivel_combustivel: body.nivel_combustivel || 'cheio',
+          nome_condutor: body.nome_condutor || full?.cliente?.nome || null,
+          data_vistoria: parseDateISO(body.data_vistoria || todayISO()),
+          avarias: body.avarias ? String(body.avarias).trim() : null,
+          observacoes: body.observacoes ? String(body.observacoes).trim() : null,
+          fotos,
+          nome_vistoriador: String(body.responsavel || body.nome_vistoriador || 'Equipe').trim(),
+        })
+        .select()
+        .single();
+      if (error) throw error;
+
+      const msg = [
+        `📸 *Vistoria de ${tipoVistoria === 'devolucao' ? 'Devolução' : 'Saída'} Registrada — #${vistoria.id}*`,
+        `🚗 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})`,
+        ...(locacaoId ? [`📄 Locação: *#${locacaoId}* — ${full?.cliente?.nome || ''}`] : []),
+        ...(vistoria.quilometragem !== null ? [`🛣️ KM: *${vistoria.quilometragem}*`] : []),
+        `⛽ Combustível: ${vistoria.nivel_combustivel}`,
+        `📷 Fotos registradas: *${fotos.length}*`,
+        `⚠️ Avarias: ${vistoria.avarias || 'Nenhuma informada'}`,
+      ].join('\n');
+
+      return response.status(201).json({
+        success: true,
+        vistoria,
+        mensagem_formatada_whatsapp: msg,
       });
     }
 

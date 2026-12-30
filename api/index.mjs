@@ -129,6 +129,8 @@ export default async function handler(request, response) {
       case 'muse-criar-locacao':
       case 'muse-finalizar-locacao':
       case 'muse-registrar-pagamento':
+      case 'muse-saldo-locacao':
+      case 'muse-registrar-vistoria':
       case 'muse-excluir-locacao':
       case 'muse-contrato-pdf':
         return await museRouter(endpoint, request, response);
