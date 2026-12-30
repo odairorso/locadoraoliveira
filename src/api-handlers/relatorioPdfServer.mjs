@@ -187,6 +187,22 @@ export function generateRelatorioPdfBuffer(data) {
     ])
   );
 
+  // 5. Lucro Líquido por Carro (Receita − Manutenção)
+  if (Array.isArray(data.lucroPorCarro) && data.lucroPorCarro.length > 0) {
+    drawSectionTitle(`5. Lucro Líquido por Carro — Receita x Manutenção (${data.lucroPorCarro.length})`);
+    drawTable(
+      ['Veículo', 'Placa', 'Receita', 'Manutenção', 'Lucro Líquido'],
+      [66, 24, 30, 30, 32],
+      data.lucroPorCarro.slice(0, 15).map((c) => [
+        c.veiculo,
+        c.placa,
+        formatCurrencyBRL(c.receita),
+        formatCurrencyBRL(c.manutencao),
+        formatCurrencyBRL(c.lucro_liquido),
+      ])
+    );
+  }
+
   // Rodapé
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {

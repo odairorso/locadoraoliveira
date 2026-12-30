@@ -376,6 +376,117 @@ async function calcularSaldoLocacao(supabase, locacao) {
   };
 }
 
+async function calcularAlertasManutencaoKm(supabase, veiculos) {
+  const [{ data: vistorias }, { data: manutencoes }] = await Promise.all([
+    supabase
+      .from('vistorias')
+      .select('veiculo_id, quilometragem, data_vistoria')
+      .not('quilometragem', 'is', null)
+      .order('data_vistoria', { ascending: false })
+      .limit(500),
+    supabase
+      .from('manutencoes')
+      .select('veiculo_id, descricao, tipo, data_manutencao, quilometragem, status')
+      .order('data_manutencao', { ascending: false })
+      .limit(500),
+  ]);
+
+  const kmAtualPorVeic = new Map();
+  (vistorias || []).forEach((v) => {
+    const km = Number(v.quilometragem || 0);
+    if (v.veiculo_id && km > 0 && km > (kmAtualPorVeic.get(v.veiculo_id) || 0)) {
+      kmAtualPorVeic.set(v.veiculo_id, km);
+    }
+  });
+
+  const ultimaTrocaOleoKm = new Map();
+  (manutencoes || []).forEach((m) => {
+    const txt = `${m.tipo || ''} ${m.descricao || ''}`.toLowerCase();
+    if (m.veiculo_id && /(oleo|óleo|revis|revisão)/i.test(txt)) {
+      const km = Number(m.quilometragem || 0);
+      if (km > (ultimaTrocaOleoKm.get(m.veiculo_id) || 0)) {
+        ultimaTrocaOleoKm.set(m.veiculo_id, km);
+      }
+    }
+  });
+
+  const alertas = [];
+  for (const v of veiculos || []) {
+    const kmAtual = kmAtualPorVeic.get(v.id) || 0;
+    const kmUltOleo = ultimaTrocaOleoKm.get(v.id) || 0;
+    if (kmAtual > 0) {
+      const rodadoDesdeOleo = kmUltOleo > 0 ? kmAtual - kmUltOleo : (kmAtual % 10000);
+      const faltaParaOleo = 10000 - rodadoDesdeOleo;
+      if (faltaParaOleo <= 1000) {
+        alertas.push({
+          veiculo_id: v.id,
+          veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(),
+          placa: v.placa,
+          km_atual: kmAtual,
+          km_ultima_revisao: kmUltOleo || null,
+          falta_km: Math.max(0, faltaParaOleo),
+          motivo: faltaParaOleo <= 0 ? 'Troca de óleo/revisão VENCIDA' : `Troca de óleo/revisão em ${faltaParaOleo} km`,
+        });
+      }
+    }
+  }
+  return alertas;
+}
+
+async function calcularLucroPorCarro(supabase, veiculos, locacoes) {
+  const manutencoes = await fetchAllPaginated(() =>
+    supabase.from('manutencoes').select('veiculo_id, valor')
+  );
+  const receitaPorVeic = new Map();
+  const qtdPorVeic = new Map();
+  (locacoes || []).forEach((l) => {
+    if (!l.veiculo_id || l.status === 'cancelada') return;
+    receitaPorVeic.set(l.veiculo_id, (receitaPorVeic.get(l.veiculo_id) || 0) + Number(l.valor_total || 0));
+    qtdPorVeic.set(l.veiculo_id, (qtdPorVeic.get(l.veiculo_id) || 0) + 1);
+  });
+  const manutPorVeic = new Map();
+  (manutencoes || []).forEach((m) => {
+    if (!m.veiculo_id) return;
+    manutPorVeic.set(m.veiculo_id, (manutPorVeic.get(m.veiculo_id) || 0) + Number(m.valor || 0));
+  });
+
+  return (veiculos || [])
+    .map((v) => {
+      const receita = Math.round((receitaPorVeic.get(v.id) || 0) * 100) / 100;
+      const manutencao = Math.round((manutPorVeic.get(v.id) || 0) * 100) / 100;
+      const lucroLiquido = Math.round((receita - manutencao) * 100) / 100;
+      return {
+        veiculo_id: v.id,
+        veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(),
+        placa: v.placa || '-',
+        status: v.status,
+        qtd_locacoes: qtdPorVeic.get(v.id) || 0,
+        receita,
+        manutencao,
+        lucro_liquido: lucroLiquido,
+      };
+    })
+    .sort((a, b) => b.lucro_liquido - a.lucro_liquido);
+}
+
+async function verificarRiscoCliente(supabase, cliente, hoje) {
+  const alertas = [];
+  const obs = String(cliente?.observacoes || '');
+  if (/(restrit|inadimpl|bloquead|calote|nao alugar|não alugar|devedor)/i.test(obs)) {
+    alertas.push(`Observação de restrição no cadastro: "${obs.slice(0, 120)}"`);
+  }
+  const { data: locsCli } = await supabase
+    .from('locacoes')
+    .select('id, data_entrega, valor_total, status')
+    .eq('cliente_id', cliente.id)
+    .eq('status', 'ativa');
+  const atrasadas = (locsCli || []).filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje);
+  if (atrasadas.length > 0) {
+    alertas.push(`Cliente possui ${atrasadas.length} locação(ões) ativa(s) em atraso (${atrasadas.map((a) => `#${a.id}`).join(', ')})`);
+  }
+  return { tem_risco: alertas.length > 0, alertas };
+}
+
 async function buildRelatorioData(supabase, tipoRaw, refRaw) {
   const hoje = todayISO();
   const tipo = String(tipoRaw || 'mes').trim().toLowerCase() === 'dia' ? 'dia' : 'mes';
@@ -493,6 +604,8 @@ async function buildRelatorioData(supabase, tipoRaw, refRaw) {
       diaria: Number(v.valor_diaria || 0),
     }));
 
+  const lucroPorCarro = await calcularLucroPorCarro(supabase, vList, lList);
+
   const periodoLabel = tipo === 'dia' ? formatDateBR(ref) : `${ref.slice(5, 7)}/${ref.slice(0, 4)}`;
   return {
     tipo,
@@ -519,6 +632,7 @@ async function buildRelatorioData(supabase, tipoRaw, refRaw) {
     maisLocados,
     carrosParados,
     recebimentos,
+    lucroPorCarro,
   };
 }
 
@@ -750,6 +864,8 @@ export default async function museRouter(endpoint, request, response) {
           diaria: Number(v.valor_diaria || 0),
         }));
 
+      const alertasManutencao = await calcularAlertasManutencaoKm(supabase, vList);
+
       const alertasFormatado = [
         `🔔 *Alertas do Dia — Oliveira Veículos (${formatDateBR(hoje)})*`,
         '',
@@ -762,6 +878,9 @@ export default async function museRouter(endpoint, request, response) {
         ...(atrasadas.length > 0
           ? atrasadas.map((l) => `• #${l.id} *${l.cliente_nome}* (${l.cliente_celular || 'sem cel'}) — ${l.veiculo_placa} — venceu ${l.data_entrega} (*${l.dias_atraso}d atraso*) — ${formatCurrencyBRL(l.valor_total)}`)
           : ['• Nenhuma locação atrasada! ✅']),
+        ...(alertasManutencao.length > 0
+          ? ['', `🔧 *Alertas de óleo/revisão por KM (${alertasManutencao.length}):*`, ...alertasManutencao.map((m) => `• ${m.veiculo} (${m.placa}) — KM ${m.km_atual} — *${m.motivo}*`)]
+          : []),
         '',
         `🚘 *Carros livres (${carrosLivres.length}):*`,
         ...(carrosLivres.length > 0
@@ -780,11 +899,13 @@ export default async function museRouter(endpoint, request, response) {
           devolucoes_hoje: devolucoesHoje.length,
           atrasadas: atrasadas.length,
           pagamentos_pendentes: pagamentosPendentes.length,
+          alertas_manutencao_km: alertasManutencao.length,
           carros_livres: carrosLivres.length,
         },
         devolucoes_hoje: devolucoesHoje,
         atrasadas,
         pagamentos_pendentes: pagamentosPendentes,
+        alertas_manutencao_km: alertasManutencao,
         carros_livres: carrosLivres,
         mensagem_formatada_whatsapp: alertasFormatado,
       });
@@ -1107,13 +1228,18 @@ export default async function museRouter(endpoint, request, response) {
       if (body.km_saida) obsParts.push(`KM saída: ${body.km_saida}`);
       obsParts.push(auditStamp(body.responsavel));
 
+      const riscoCliente = await verificarRiscoCliente(supabase, cliente, todayISO());
+      const avisoRisco = riscoCliente.tem_risco
+        ? `\n🚨 *ATENÇÃO — ALERTA DE RISCO DO CLIENTE:*\n${riscoCliente.alertas.map((a) => `• ${a}`).join('\n')}`
+        : '';
+
       const guardLoc = requireTwoStepConfirmation(
         'muse-criar-locacao',
         body,
         `${cliente.id}:${veiculo.id}:${dataLocacao}:${dataEntrega}:${valorTotal}`,
-        `🚗 *Abrir nova locação:*\n👤 Cliente: *${cliente.nome}*\n🚘 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})\n📅 Período: ${formatDateBR(dataLocacao)} a ${formatDateBR(dataEntrega)} (${dias} dia(s))\n💰 Total: *${formatCurrencyBRL(valorTotal)}* (diária ${formatCurrencyBRL(valorDiaria)})${valorCaucao > 0 ? ` | Caução: ${formatCurrencyBRL(valorCaucao)}` : ''}`
+        `🚗 *Abrir nova locação:*\n👤 Cliente: *${cliente.nome}*\n🚘 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})\n📅 Período: ${formatDateBR(dataLocacao)} a ${formatDateBR(dataEntrega)} (${dias} dia(s))\n💰 Total: *${formatCurrencyBRL(valorTotal)}* (diária ${formatCurrencyBRL(valorDiaria)})${valorCaucao > 0 ? ` | Caução: ${formatCurrencyBRL(valorCaucao)}` : ''}${avisoRisco}`
       );
-      if (guardLoc) return response.status(200).json(guardLoc);
+      if (guardLoc) return response.status(200).json({ ...guardLoc, risco_cliente: riscoCliente });
 
       const { data: created, error } = await supabase
         .from('locacoes')
@@ -1509,6 +1635,220 @@ export default async function museRouter(endpoint, request, response) {
         mensagem: msgDel,
         mensagem_formatada_whatsapp: msgDel,
       });
+    }
+
+    // 10. GET /api/muse-rastrear-multa?placa=...&data=YYYY-MM-DD&valor=...&descricao=...
+    if (endpoint === 'muse-rastrear-multa') {
+      const placaClean = String(query.placa || body.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const dataInfracao = parseDateISO(query.data || body.data || query.data_infracao);
+      if (!placaClean || !dataInfracao) {
+        return response.status(400).json({ success: false, error: 'Informe placa e data da infração (YYYY-MM-DD ou DD/MM/YYYY).' });
+      }
+      const { data: todosV } = await supabase.from('veiculos').select('id, marca, modelo, ano, placa').limit(200);
+      const veiculo = (todosV || []).find((v) => String(v.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === placaClean);
+      if (!veiculo) return response.status(404).json({ success: false, error: `Veículo com placa ${placaClean} não encontrado.` });
+
+      const { data: locs } = await supabase
+        .from('locacoes')
+        .select('id, cliente_id, data_locacao, data_entrega, status, valor_total')
+        .eq('veiculo_id', veiculo.id)
+        .lte('data_locacao', dataInfracao)
+        .gte('data_entrega', dataInfracao)
+        .order('id', { ascending: false });
+
+      if (!locs || locs.length === 0) {
+        const msgNada = `🔎 Nenhuma locação encontrada para o veículo *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa}) na data *${formatDateBR(dataInfracao)}*.`;
+        return response.json({ success: true, encontrado: false, veiculo, data_infracao: dataInfracao, mensagem_formatada_whatsapp: msgNada });
+      }
+
+      const loc = locs[0];
+      const { data: cliente } = await supabase
+        .from('clientes')
+        .select('id, nome, documento, celular, endereco')
+        .eq('id', loc.cliente_id)
+        .maybeSingle();
+
+      const valorMulta = Number(query.valor || body.valor || 0);
+      const descMulta = String(query.descricao || body.descricao || 'Infração de trânsito').trim();
+      const contratoUrl = buildContractPdfUrl(loc.id);
+      const cobrancaMulta = [
+        `Olá ${String(cliente?.nome || 'cliente').split(' ')[0]}, tudo bem? Aqui é da *Oliveira Veículos*.`,
+        `Recebemos uma notificação de multa (${descMulta}) referente ao veículo *${veiculo.marca} ${veiculo.modelo}* (placa *${veiculo.placa}*) na data *${formatDateBR(dataInfracao)}*, durante o contrato *#${loc.id}*.`,
+        ...(valorMulta > 0 ? [`Valor da multa: *${formatCurrencyBRL(valorMulta)}*.`] : []),
+        `Conforme a Cláusula 8ª do contrato, precisamos fazer a indicação do condutor e o acerto do valor.`,
+        `• Chave PIX CNPJ: \`${CHAVE_PIX_PADRAO}\` (${TITULAR_PIX_PADRAO})`,
+        `Por favor, nos retorne aqui no WhatsApp. Obrigado!`,
+      ].join('\n');
+
+      const msgFmt = [
+        `🚨 *Condutor Identificado — Rastreamento de Multa*`,
+        `🚗 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})`,
+        `📅 Data da infração: *${formatDateBR(dataInfracao)}*`,
+        `📄 Contrato: *#${loc.id}* (${formatDateBR(loc.data_locacao)} a ${formatDateBR(loc.data_entrega)})`,
+        `👤 Condutor/Cliente: *${cliente?.nome || 'Não identificado'}*`,
+        `🪪 Documento: ${cliente?.documento || '-'} | 📱 Celular: ${cliente?.celular || '-'}`,
+        `📎 Contrato PDF (p/ indicação no Detran): ${contratoUrl}`,
+      ].join('\n');
+
+      return response.json({
+        success: true,
+        encontrado: true,
+        veiculo,
+        locacao: loc,
+        cliente,
+        contrato_pdf_url: contratoUrl,
+        mensagem_cobranca_whatsapp: cobrancaMulta,
+        mensagem_formatada_whatsapp: msgFmt,
+      });
+    }
+
+    // 11. POST /api/muse-renovar-locacao — renovação em 1 toque (+X dias ou nova data_entrega)
+    if (endpoint === 'muse-renovar-locacao') {
+      if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
+      const locacaoId = body.locacao_id || body.id;
+      if (!locacaoId) return response.status(400).json({ error: 'Informe locacao_id.' });
+
+      const full = await fetchLocacaoCompleta(supabase, locacaoId);
+      if (!full) return response.status(404).json({ error: `Locação #${locacaoId} não encontrada.` });
+
+      const entregaAtual = String(full.locacao.data_entrega || todayISO()).slice(0, 10);
+      let novaEntrega = parseDateISO(body.nova_data_entrega || body.data_entrega);
+      const diasExtras = Number(body.dias_extras || body.dias || 0);
+      if (!novaEntrega && diasExtras > 0) {
+        const dt = new Date(`${entregaAtual}T12:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() + Math.round(diasExtras));
+        novaEntrega = dt.toISOString().slice(0, 10);
+      }
+      if (!novaEntrega || novaEntrega <= entregaAtual) {
+        return response.status(400).json({ error: 'Informe dias_extras (> 0) ou nova_data_entrega posterior à entrega atual.' });
+      }
+
+      const qtdDiasAdicionados = diffDays(entregaAtual, novaEntrega);
+      const diaria = Number(body.valor_diaria ?? full.locacao.valor_diaria ?? 0);
+      const valorAdicional = Number(body.valor_adicional ?? Math.round(qtdDiasAdicionados * diaria * 100) / 100);
+      const novoTotal = Math.round((Number(full.locacao.valor_total || 0) + valorAdicional) * 100) / 100;
+
+      // Checa conflito de agenda com OUTRA locação ativa
+      const { data: conflitos } = await supabase
+        .from('locacoes')
+        .select('id, data_locacao, data_entrega')
+        .eq('veiculo_id', full.locacao.veiculo_id)
+        .eq('status', 'ativa')
+        .neq('id', Number(locacaoId))
+        .lte('data_locacao', novaEntrega)
+        .gte('data_entrega', entregaAtual);
+      if (conflitos && conflitos.length > 0 && !body.forcar) {
+        return response.status(409).json({
+          success: false,
+          error: `Conflito de agenda: o veículo já possui a locação #${conflitos[0].id} no período da renovação.`,
+        });
+      }
+
+      const guardRen = requireTwoStepConfirmation(
+        'muse-renovar-locacao',
+        body,
+        `${locacaoId}:${novaEntrega}:${novoTotal}`,
+        `🔄 *Renovar Locação #${locacaoId}:*\n👤 Cliente: *${full.cliente?.nome || ''}*\n🚗 Veículo: *${full.veiculo?.placa || ''}*\n📅 Devolução: ${formatDateBR(entregaAtual)} → *${formatDateBR(novaEntrega)}* (+${qtdDiasAdicionados} dia(s))\n💰 Adicional: *+${formatCurrencyBRL(valorAdicional)}* | Novo total: *${formatCurrencyBRL(novoTotal)}*`
+      );
+      if (guardRen) return response.status(200).json(guardRen);
+
+      const obsNova = [
+        full.locacao.observacoes || '',
+        `Renovada +${qtdDiasAdicionados}d até ${formatDateBR(novaEntrega)} (+${formatCurrencyBRL(valorAdicional)}) ${auditStamp(body.responsavel)}`,
+      ].filter(Boolean).join(' | ');
+
+      const { data: updated, error } = await supabase
+        .from('locacoes')
+        .update({ data_entrega: novaEntrega, valor_total: novoTotal, observacoes: obsNova })
+        .eq('id', locacaoId)
+        .select()
+        .single();
+      if (error) throw error;
+
+      const contratoUrl = buildContractPdfUrl(locacaoId);
+      const reciboRen = [
+        `✅ *RENOVAÇÃO CONFIRMADA — OLIVEIRA VEÍCULOS*`,
+        `🔹 Contrato: *#${locacaoId}*`,
+        `👤 Cliente: *${full.cliente?.nome || ''}*`,
+        `🚗 Veículo: *${full.veiculo?.marca || ''} ${full.veiculo?.modelo || ''}* (${full.veiculo?.placa || ''})`,
+        `📅 Nova devolução: *${formatDateBR(novaEntrega)}* (+${qtdDiasAdicionados} dia(s))`,
+        `💰 Valor adicional: *${formatCurrencyBRL(valorAdicional)}* | Novo total: *${formatCurrencyBRL(novoTotal)}*`,
+        `💳 PIX CNPJ: \`${CHAVE_PIX_PADRAO}\``,
+        `📄 Contrato atualizado PDF: ${contratoUrl}`,
+      ].join('\n');
+
+      return response.json({
+        success: true,
+        locacao: updated,
+        dias_adicionados: qtdDiasAdicionados,
+        valor_adicional: valorAdicional,
+        novo_total: novoTotal,
+        contrato_pdf_url: contratoUrl,
+        recibo_whatsapp: reciboRen,
+        mensagem_formatada_whatsapp: reciboRen,
+      });
+    }
+
+    // 12. GET /api/muse-lucro-carros — ranking de lucro líquido por veículo (Receita − Manutenção)
+    if (endpoint === 'muse-lucro-carros') {
+      const [{ data: veiculos }, { data: locacoes }] = await Promise.all([
+        supabase.from('veiculos').select('id, marca, modelo, ano, placa, status'),
+        supabase.from('locacoes').select('veiculo_id, valor_total, status'),
+      ]);
+      const ranking = await calcularLucroPorCarro(supabase, veiculos || [], locacoes || []);
+      const msg = [
+        `🏆 *Lucro Líquido por Carro — Oliveira Veículos*`,
+        ...ranking.slice(0, 12).map(
+          (c, i) => `${i + 1}. *${c.veiculo}* (${c.placa}) — Lucro *${formatCurrencyBRL(c.lucro_liquido)}* (Rec: ${formatCurrencyBRL(c.receita)} | Manut: ${formatCurrencyBRL(c.manutencao)})`
+        ),
+      ].join('\n');
+
+      return response.json({ success: true, total: ranking.length, carros: ranking, mensagem_formatada_whatsapp: msg });
+    }
+
+    // 13. GET /api/muse-calendario?dias=14 — mapa de disponibilidade da frota nos próximos dias
+    if (endpoint === 'muse-calendario') {
+      const dias = Math.min(30, Math.max(3, Number.parseInt(query.dias, 10) || 14));
+      const hoje = todayISO();
+      const fimDt = new Date(`${hoje}T12:00:00Z`);
+      fimDt.setUTCDate(fimDt.getUTCDate() + dias - 1);
+      const fimIso = fimDt.toISOString().slice(0, 10);
+
+      const [{ data: veiculos }, { data: locs }, { data: clientes }] = await Promise.all([
+        supabase.from('veiculos').select('id, marca, modelo, ano, placa, status, valor_diaria').order('modelo', { ascending: true }),
+        supabase.from('locacoes').select('id, veiculo_id, cliente_id, data_locacao, data_entrega, status').eq('status', 'ativa').lte('data_locacao', fimIso).gte('data_entrega', hoje),
+        supabase.from('clientes').select('id, nome'),
+      ]);
+      const cMap = new Map((clientes || []).map((c) => [c.id, c.nome]));
+      const mapa = (veiculos || []).map((v) => {
+        const reservas = (locs || [])
+          .filter((l) => l.veiculo_id === v.id)
+          .map((l) => ({
+            locacao_id: l.id,
+            cliente: cMap.get(l.cliente_id) || 'Cliente',
+            de: formatDateBR(l.data_locacao),
+            ate: formatDateBR(l.data_entrega),
+          }));
+        return {
+          veiculo_id: v.id,
+          veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(),
+          placa: v.placa,
+          status: v.status,
+          diaria: Number(v.valor_diaria || 0),
+          ocupacoes: reservas,
+        };
+      });
+
+      const msg = [
+        `📅 *Calendário da Frota (${formatDateBR(hoje)} a ${formatDateBR(fimIso)})*`,
+        ...mapa.map((m) =>
+          m.ocupacoes.length > 0
+            ? `• 🔑 *${m.veiculo}* (${m.placa}) — ${m.ocupacoes.map((o) => `${o.cliente} (${o.de}→${o.ate})`).join('; ')}`
+            : `• ✅ *${m.veiculo}* (${m.placa}) — LIVRE (${formatCurrencyBRL(m.diaria)}/dia)`
+        ),
+      ].join('\n');
+
+      return response.json({ success: true, de: hoje, ate: fimIso, frota: mapa, mensagem_formatada_whatsapp: msg });
     }
 
     return response.status(404).json({ success: false, error: `Rota Muse '${endpoint}' não encontrada.` });

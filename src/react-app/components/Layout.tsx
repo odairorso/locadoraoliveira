@@ -53,6 +53,7 @@ export default function Layout({ children }: LayoutProps) {
       { name: 'Gestão de Veículos (Frota)', href: '/veiculos', icon: Car, color: 'text-emerald-400' },
       { name: 'Clientes Cadastrados', href: '/clientes', icon: Users, color: 'text-cyan-400' },
       { name: 'Locações & Contratos', href: '/locacoes', icon: FileText, color: 'text-indigo-400' },
+      { name: 'Calendário da Frota', href: '/calendario', icon: CalendarCheck, color: 'text-teal-400' },
       { name: 'Solicitações de Reserva', href: '/reservas', icon: CalendarCheck, color: 'text-amber-400' },
       { name: 'Check List & Vistorias', href: '/checklist', icon: ClipboardList, color: 'text-purple-400' },
       { name: 'Manutenção de Carros', href: '/manutencao', icon: Wrench, color: 'text-rose-400' },
@@ -245,7 +246,7 @@ export default function Layout({ children }: LayoutProps) {
               <div>
                 <div className="flex items-center space-x-2">
                   <h1 className="text-xl font-extrabold text-white">Oliveira</h1>
-                  <span className="text-[9px] font-black text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">v2.7.4</span>
+                  <span className="text-[9px] font-black text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">v2.7.5</span>
                 </div>
                 <p className={`text-xs font-semibold ${isGold ? 'text-amber-400' : 'text-blue-400'}`}>Veículos App</p>
               </div>

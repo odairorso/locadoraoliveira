@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, Edit, Trash2, FileText, Calendar, DollarSign, User, Car, CheckCircle, XCircle, Clock, QrCode, Download, Share2, Printer, X } from 'lucide-react';
+import { Search, Plus, Edit, Trash2, FileText, Calendar, DollarSign, User, Car, CheckCircle, XCircle, Clock, QrCode, Download, Share2, Printer, X, RefreshCw, AlertTriangle } from 'lucide-react';
 import { downloadContractPdf, shareContractPdfToWhatsApp } from '@/react-app/lib/contractPdf';
 import { useApi, useMutation } from '@/react-app/hooks/useApi';
 import LoadingSpinner from '@/react-app/components/LoadingSpinner';
@@ -283,6 +283,14 @@ export default function LocacoesPage() {
   const [contractData, setContractData] = useState<any>(null);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
+  const [renewLocacao, setRenewLocacao] = useState<any>(null);
+  const [renewDias, setRenewDias] = useState<number>(3);
+  const [isRenewing, setIsRenewing] = useState(false);
+  const [showMultaModal, setShowMultaModal] = useState(false);
+  const [multaPlaca, setMultaPlaca] = useState('');
+  const [multaData, setMultaData] = useState('');
+  const [multaResultado, setMultaResultado] = useState<any>(null);
+  const [buscandoMulta, setBuscandoMulta] = useState(false);
 
   const buildContractData = async (locacao: any) => {
     let cliente = locacao.clientes;
@@ -447,22 +455,104 @@ export default function LocacoesPage() {
     }, 200);
   };
 
+  const handleConfirmRenew = async () => {
+    if (!renewLocacao || renewDias <= 0) return;
+    setIsRenewing(true);
+    try {
+      const entregaBase = String(renewLocacao.data_entrega || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const dt = new Date(`${entregaBase}T12:00:00Z`);
+      dt.setUTCDate(dt.getUTCDate() + Math.round(renewDias));
+      const novaEntrega = dt.toISOString().slice(0, 10);
+      const diaria = Number(renewLocacao.valor_diaria || 0);
+      const adicional = Math.round(renewDias * diaria * 100) / 100;
+      const novoTotal = Math.round((Number(renewLocacao.valor_total || 0) + adicional) * 100) / 100;
+      const obsNova = [
+        renewLocacao.observacoes || '',
+        `Renovada +${renewDias}d até ${formatDate(novaEntrega)} (+${formatCurrency(adicional)})`,
+      ].filter(Boolean).join(' | ');
+
+      const { error } = await supabase
+        .from('locacoes')
+        .update({ data_entrega: novaEntrega, valor_total: novoTotal, observacoes: obsNova })
+        .eq('id', renewLocacao.id);
+      if (error) throw error;
+
+      alert(`Locação #${renewLocacao.id} renovada até ${formatDate(novaEntrega)} (+${formatCurrency(adicional)})!`);
+      setRenewLocacao(null);
+      refetch();
+    } catch (err) {
+      console.error('Erro ao renovar locação:', err);
+      alert('Erro ao renovar locação.');
+    } finally {
+      setIsRenewing(false);
+    }
+  };
+
+  const handleBuscarMulta = async () => {
+    const pClean = multaPlaca.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (!pClean || !multaData) {
+      alert('Informe a placa e a data da infração.');
+      return;
+    }
+    setBuscandoMulta(true);
+    setMultaResultado(null);
+    try {
+      const { data: todosV } = await supabase.from('veiculos').select('id, marca, modelo, placa').limit(200);
+      const veic = (todosV || []).find((v: any) => String(v.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === pClean);
+      if (!veic) {
+        setMultaResultado({ encontrado: false, erro: `Placa ${pClean} não encontrada.` });
+        return;
+      }
+      const { data: locs } = await supabase
+        .from('locacoes')
+        .select('id, cliente_id, data_locacao, data_entrega, valor_total')
+        .eq('veiculo_id', veic.id)
+        .lte('data_locacao', multaData)
+        .gte('data_entrega', multaData)
+        .order('id', { ascending: false });
+      if (!locs || locs.length === 0) {
+        setMultaResultado({ encontrado: false, erro: `Nenhuma locação encontrada para ${veic.placa} em ${formatDate(multaData)}.` });
+        return;
+      }
+      const loc = locs[0];
+      const { data: cli } = await supabase.from('clientes').select('id, nome, documento, celular').eq('id', loc.cliente_id).maybeSingle();
+      setMultaResultado({ encontrado: true, veiculo: veic, locacao: loc, cliente: cli });
+    } catch (err) {
+      console.error('Erro ao rastrear multa:', err);
+      setMultaResultado({ encontrado: false, erro: 'Erro ao consultar multa.' });
+    } finally {
+      setBuscandoMulta(false);
+    }
+  };
+
   return (
     <div className="space-y-6 dark:text-white">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Locações</h1>
           <p className="text-gray-600 dark:text-gray-400 mt-1">Gerencie contratos de locação de veículos</p>
         </div>
-        <button
-          onClick={() => setShowForm(true)}
-          disabled={!loadingClientes && !loadingVeiculos && (!clientes?.length || !veiculosDisponiveis?.length)}
-          className="mt-4 sm:mt-0 inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Plus className="h-4 w-4 mr-2" />
-          Nova Locação
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => {
+              setMultaResultado(null);
+              setShowMultaModal(true);
+            }}
+            className="inline-flex items-center px-3 py-2 border border-amber-500/40 rounded-md text-xs sm:text-sm font-bold text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 transition-colors"
+          >
+            <AlertTriangle className="h-4 w-4 mr-1.5" />
+            Rastrear Multa
+          </button>
+          <button
+            onClick={() => setShowForm(true)}
+            disabled={!loadingClientes && !loadingVeiculos && (!clientes?.length || !veiculosDisponiveis?.length)}
+            className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Plus className="h-4 w-4 mr-2" />
+            Nova Locação
+          </button>
+        </div>
       </div>
 
       {/* Alert if no clients or vehicles (only show after loading finishes) */}
@@ -831,14 +921,27 @@ export default function LocacoesPage() {
                     </button>
 
                     {locacao.status === 'ativa' && (
-                      <button
-                        onClick={() => handleFinishLocacao(locacao)}
-                        className="inline-flex items-center px-2 sm:px-3 py-2 sm:py-1.5 border border-green-300 dark:border-green-600 text-xs font-medium rounded text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-800 hover:bg-green-100 dark:hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 min-h-[44px] sm:min-h-0 whitespace-nowrap"
-                      >
-                        <CheckCircle className="h-3 w-3 mr-1 flex-shrink-0" />
-                        <span className="hidden sm:inline">Finalizar</span>
-                        <span className="sm:hidden">Fim</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={() => {
+                            setRenewLocacao(locacao);
+                            setRenewDias(3);
+                          }}
+                          className="inline-flex items-center px-2 sm:px-3 py-2 sm:py-1.5 border border-amber-500/40 text-xs font-bold rounded text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 min-h-[44px] sm:min-h-0 whitespace-nowrap"
+                          title="Renovar contrato"
+                        >
+                          <RefreshCw className="h-3 w-3 mr-1 flex-shrink-0" />
+                          <span>Renovar</span>
+                        </button>
+                        <button
+                          onClick={() => handleFinishLocacao(locacao)}
+                          className="inline-flex items-center px-2 sm:px-3 py-2 sm:py-1.5 border border-green-300 dark:border-green-600 text-xs font-medium rounded text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-800 hover:bg-green-100 dark:hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 min-h-[44px] sm:min-h-0 whitespace-nowrap"
+                        >
+                          <CheckCircle className="h-3 w-3 mr-1 flex-shrink-0" />
+                          <span className="hidden sm:inline">Finalizar</span>
+                          <span className="sm:hidden">Fim</span>
+                        </button>
+                      </>
                     )}
 
                     <div className="flex space-x-1">
@@ -1166,6 +1269,111 @@ export default function LocacoesPage() {
         </div>
       </div>
     )}
+      {/* Modal de Renovação Rápida */}
+      {renewLocacao && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-5 text-white space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <RefreshCw className="h-4 w-4 text-amber-400" />
+                Renovar Locação #{renewLocacao.id}
+              </h3>
+              <button onClick={() => setRenewLocacao(null)} className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
+            </div>
+            <p className="text-xs text-slate-300">
+              Cliente: <strong>{renewLocacao.cliente_nome}</strong> • Devolução atual: <strong>{formatDate(renewLocacao.data_entrega)}</strong>
+            </p>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Quantos dias adicionais?</label>
+              <input
+                type="number"
+                min={1}
+                value={renewDias}
+                onChange={(e) => setRenewDias(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white"
+              />
+              <p className="text-xs text-emerald-400 mt-2">
+                Adicional: <strong>+{formatCurrency(renewDias * Number(renewLocacao.valor_diaria || 0))}</strong> (diária {formatCurrency(Number(renewLocacao.valor_diaria || 0))})
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setRenewLocacao(null)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold">Cancelar</button>
+              <button onClick={handleConfirmRenew} disabled={isRenewing} className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-black disabled:opacity-50">
+                {isRenewing ? 'Salvando...' : 'Confirmar Renovação'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Rastreador de Multas */}
+      {showMultaModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-5 text-white space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-400" />
+                Rastrear Condutor de Multa
+              </h3>
+              <button onClick={() => setShowMultaModal(false)} className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Placa do Veículo</label>
+                <input
+                  type="text"
+                  placeholder="Ex: RTX7H48"
+                  value={multaPlaca}
+                  onChange={(e) => setMultaPlaca(e.target.value.toUpperCase())}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white uppercase text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Data da Infração</label>
+                <input
+                  type="date"
+                  value={multaData}
+                  onChange={(e) => setMultaData(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm"
+                />
+              </div>
+            </div>
+            <button
+              onClick={handleBuscarMulta}
+              disabled={buscandoMulta}
+              className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-black text-xs disabled:opacity-50"
+            >
+              {buscandoMulta ? 'Buscando...' : 'Identificar Condutor'}
+            </button>
+            {multaResultado && (
+              <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${multaResultado.encontrado ? 'bg-emerald-950/50 border-emerald-500/40' : 'bg-rose-950/40 border-rose-500/40'}`}>
+                {multaResultado.encontrado ? (
+                  <>
+                    <div className="font-bold text-emerald-300">Condutor encontrado — Contrato #{multaResultado.locacao.id}</div>
+                    <div>👤 <strong>{multaResultado.cliente?.nome || 'Cliente'}</strong> ({multaResultado.cliente?.documento || '-'})</div>
+                    <div>📱 {multaResultado.cliente?.celular || '-'}</div>
+                    <div>🚗 {multaResultado.veiculo.marca} {multaResultado.veiculo.modelo} ({multaResultado.veiculo.placa})</div>
+                    <div>📅 {formatDate(multaResultado.locacao.data_locacao)} a {formatDate(multaResultado.locacao.data_entrega)}</div>
+                    {multaResultado.cliente?.celular && (
+                      <a
+                        href={`https://wa.me/55${String(multaResultado.cliente.celular).replace(/\D/g, '').replace(/^55/, '')}?text=${encodeURIComponent(`Olá ${multaResultado.cliente.nome}, aqui é da Oliveira Veículos. Recebemos uma notificação de multa do veículo ${multaResultado.veiculo.placa} na data ${formatDate(multaData)} (Contrato #${multaResultado.locacao.id}). Precisamos fazer a indicação do condutor.`)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                      >
+                        <Share2 className="h-3.5 w-3.5" /> Cobrar no WhatsApp
+                      </a>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-rose-300">{multaResultado.erro}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Modal de Pagamento PIX */}
       {showPixModal && pixLocacao && (
         <PixModal

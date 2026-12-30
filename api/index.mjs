@@ -135,6 +135,10 @@ export default async function handler(request, response) {
       case 'muse-contrato-pdf':
       case 'muse-relatorio':
       case 'muse-relatorio-pdf':
+      case 'muse-rastrear-multa':
+      case 'muse-renovar-locacao':
+      case 'muse-lucro-carros':
+      case 'muse-calendario':
         return await museRouter(endpoint, request, response);
 
       default:

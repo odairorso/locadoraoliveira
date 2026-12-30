@@ -18,6 +18,7 @@ const LoginPage = lazy(() => import("@/react-app/pages/Login"));
 const ConfiguracoesPage = lazy(() => import("@/react-app/pages/Configuracoes"));
 const ReservasPage = lazy(() => import("@/react-app/pages/Reservas"));
 const MeuPerfilPage = lazy(() => import("@/react-app/pages/MeuPerfil"));
+const CalendarioFrotaPage = lazy(() => import("@/react-app/pages/CalendarioFrota"));
 
 function PageLoader() {
   return (
@@ -59,6 +60,7 @@ function AppRoutes() {
         
         {/* Rotas restritas para Dono e Funcionários */}
         <Route path="/reservas" element={isFuncionario ? <ReservasPage /> : <Navigate to="/login" replace />} />
+        <Route path="/calendario" element={isFuncionario ? <CalendarioFrotaPage /> : <Navigate to="/login" replace />} />
         <Route path="/clientes" element={isFuncionario ? <ClientesPage /> : <Navigate to="/login" replace />} />
         <Route path="/veiculos" element={isFuncionario ? <VeiculosPage /> : <Navigate to="/login" replace />} />
         <Route path="/locacoes" element={isFuncionario ? <LocacoesPage /> : <Navigate to="/login" replace />} />
