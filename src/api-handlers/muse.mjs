@@ -273,26 +273,28 @@ export default async function museRouter(endpoint, request, response) {
       const busca = String(query.busca || query.nome || query.cpf || '').trim();
       const { data, error } = await supabase
         .from('clientes')
-        .select('id, nome, tipo_pessoa, cpf_cnpj, celular, endereco, bairro, cidade, estado, cep, email, observacoes')
+        .select('id, nome, tipo_documento, documento, celular, endereco, bairro, cidade, estado, cep, email, observacoes')
         .order('id', { ascending: false })
-        .limit(200);
+        .limit(500);
       if (error) throw error;
 
-      const bLower = busca.toLowerCase();
+      const normText = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const bNorm = normText(busca);
       const bDigits = onlyDigits(busca);
       const filtered = busca
         ? (data || []).filter((c) => {
-            const matchNome = String(c.nome || '').toLowerCase().includes(bLower);
-            const matchDoc = bDigits && onlyDigits(c.cpf_cnpj).includes(bDigits);
+            const matchNome = normText(c.nome).includes(bNorm);
+            const matchDoc = bDigits && onlyDigits(c.documento).includes(bDigits);
             const matchTel = bDigits && onlyDigits(c.celular).includes(bDigits);
             return matchNome || matchDoc || matchTel;
           })
         : (data || []).slice(0, 30);
 
-      return response.json({ success: true, total: filtered.length, clientes: filtered });
+      const clientes = filtered.map((c) => ({ ...c, cpf_cnpj: c.documento }));
+      return response.json({ success: true, total: clientes.length, clientes });
     }
 
-    // 4. POST /api/muse-cadastrar-cliente — valida campos faltantes e avisa!
+    // 4. POST /api/muse-cadastrar-cliente — valida campos faltantes e bloqueia duplicidade!
     if (endpoint === 'muse-cadastrar-cliente') {
       if (request.method !== 'POST') return response.status(405).json({ error: 'Use POST.' });
 
@@ -317,19 +319,29 @@ export default async function museRouter(endpoint, request, response) {
         });
       }
 
-      // Verifica se já existe pelo CPF/CNPJ
-      const { data: existentes } = await supabase
+      // Verifica se já existe no banco (por CPF/CNPJ ou por nome completo igual) para nunca duplicar
+      const { data: existentes, error: errExist } = await supabase
         .from('clientes')
-        .select('id, nome, cpf_cnpj, celular, endereco, bairro, cidade, estado, cep, email')
-        .limit(500);
+        .select('id, nome, tipo_documento, documento, celular, endereco, bairro, cidade, estado, cep, email, observacoes')
+        .limit(2000);
+      if (errExist) throw errExist;
 
-      const jaExiste = (existentes || []).find((c) => onlyDigits(c.cpf_cnpj) === cpfDigits);
+      const normNome = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const nomeAlvo = normNome(nome);
+      const jaExistePorDoc = (existentes || []).find((c) => onlyDigits(c.documento) === cpfDigits);
+      const jaExistePorNome = !jaExistePorDoc
+        ? (existentes || []).find((c) => normNome(c.nome) === nomeAlvo)
+        : null;
+      const jaExiste = jaExistePorDoc || jaExistePorNome;
+
       if (jaExiste && !body.atualizar_se_existir) {
+        const motivo = jaExistePorDoc ? 'mesmo CPF/CNPJ' : 'mesmo nome completo';
         return response.json({
           success: true,
           ja_cadastrado: true,
-          cliente: jaExiste,
-          mensagem: `Cliente ${jaExiste.nome} (ID ${jaExiste.id}) já está cadastrado.`,
+          motivo_duplicidade: motivo,
+          cliente: { ...jaExiste, cpf_cnpj: jaExiste.documento },
+          mensagem: `Cliente já cadastrado (${motivo}): ${jaExiste.nome} (ID ${jaExiste.id}, ${jaExiste.documento || 'sem doc'}). Não foi criado duplicado.`,
         });
       }
 
@@ -340,8 +352,8 @@ export default async function museRouter(endpoint, request, response) {
 
       const payload = {
         nome,
-        tipo_pessoa: cpfDigits.length === 14 ? 'pj' : 'pf',
-        cpf_cnpj: formatCpfCnpj(cpfDigits),
+        tipo_documento: cpfDigits.length === 14 ? 'CNPJ' : 'CPF',
+        documento: formatCpfCnpj(cpfDigits),
         celular,
         endereco,
         bairro: String(body.bairro || '').trim() || null,
@@ -361,7 +373,7 @@ export default async function museRouter(endpoint, request, response) {
       return response.status(jaExiste ? 200 : 201).json({
         success: true,
         atualizado: Boolean(jaExiste),
-        cliente: saved,
+        cliente: { ...saved, cpf_cnpj: saved.documento },
         mensagem: jaExiste
           ? `Cadastro do cliente ${saved.nome} (ID ${saved.id}) atualizado com sucesso.`
           : `Cliente ${saved.nome} cadastrado com sucesso (ID ${saved.id}).`,
@@ -382,7 +394,7 @@ export default async function museRouter(endpoint, request, response) {
       if (error) throw error;
 
       const [{ data: clientes }, { data: veiculos }] = await Promise.all([
-        supabase.from('clientes').select('id, nome, cpf_cnpj, celular'),
+        supabase.from('clientes').select('id, nome, documento, celular'),
         supabase.from('veiculos').select('id, marca, modelo, placa, ano'),
       ]);
 
@@ -435,7 +447,7 @@ export default async function museRouter(endpoint, request, response) {
         const cpfD = onlyDigits(body.cliente_cpf_cnpj || body.cliente_cpf);
         const nomeB = String(body.cliente_nome || '').trim().toLowerCase();
         cliente = (todos || []).find((c) =>
-          (cpfD && onlyDigits(c.cpf_cnpj) === cpfD) ||
+          (cpfD && onlyDigits(c.documento || c.cpf_cnpj) === cpfD) ||
           (nomeB && String(c.nome || '').toLowerCase().includes(nomeB))
         );
       }
