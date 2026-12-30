@@ -5,6 +5,7 @@ import {
   formatCurrencyBRL,
   formatDateBR,
 } from './contractPdfServer.mjs';
+import { generateRelatorioPdfBuffer } from './relatorioPdfServer.mjs';
 
 const PUBLIC_BASE_URL = (process.env.PUBLIC_APP_URL || 'https://www.oliveiraaluguelcarros.com.br').replace(/\/+$/, '');
 const CHAVE_PIX_PADRAO = '17909442000158';
@@ -51,6 +52,88 @@ export function signContractPdfId(locacaoId) {
 export function buildContractPdfUrl(locacaoId) {
   const sig = signContractPdfId(locacaoId);
   return `${PUBLIC_BASE_URL}/api/muse-contrato-pdf?id=${encodeURIComponent(String(locacaoId))}&sig=${sig}`;
+}
+
+export function signRelatorioPdf(tipo, ref) {
+  const secret = getMuseTokenFromEnv();
+  if (!secret) return '';
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`relatorio-pdf:${String(tipo)}:${String(ref)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function buildRelatorioPdfUrl(tipo, ref) {
+  const sig = signRelatorioPdf(tipo, ref);
+  return `${PUBLIC_BASE_URL}/api/muse-relatorio-pdf?tipo=${encodeURIComponent(String(tipo))}&ref=${encodeURIComponent(String(ref))}&sig=${sig}`;
+}
+
+function makeConfirmCode(endpoint, fingerprint) {
+  const secret = getMuseTokenFromEnv();
+  const ts = Date.now().toString(36);
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`confirm:${endpoint}:${fingerprint}:${ts}`)
+    .digest('hex')
+    .slice(0, 12);
+  return `${ts}.${sig}`;
+}
+
+function verifyConfirmCode(code, endpoint, fingerprint) {
+  const secret = getMuseTokenFromEnv();
+  if (!secret || !code || !String(code).includes('.')) return false;
+  const [ts, sig] = String(code).trim().split('.');
+  if (!ts || !sig) return false;
+  const parsedTs = Number.parseInt(ts, 36);
+  if (!Number.isFinite(parsedTs)) return false;
+  // Validade de 10 minutos
+  if (Math.abs(Date.now() - parsedTs) > 10 * 60 * 1000) return false;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(`confirm:${endpoint}:${fingerprint}:${ts}`)
+    .digest('hex')
+    .slice(0, 12);
+  return safeEqual(sig, expected);
+}
+
+function requireTwoStepConfirmation(endpoint, body, fingerprint, resumoTexto, isDelete = false) {
+  const confirmed = body?.confirmacao === true || body?.confirmacao === 'true' || body?.confirmacao === '1';
+  const providedCode = String(body?.codigo_confirmacao || '').trim();
+  if (confirmed && verifyConfirmCode(providedCode, endpoint, fingerprint)) {
+    return null;
+  }
+  const codigo = makeConfirmCode(endpoint, fingerprint);
+  const cabecalho = isDelete
+    ? '🚨 *CONFIRMAÇÃO OBRIGATÓRIA DE EXCLUSÃO*'
+    : '⚠️ *CONFIRMAÇÃO NECESSÁRIA (nada foi gravado ainda)*';
+  const msg = [
+    cabecalho,
+    resumoTexto,
+    '',
+    `Responda *"confirmo"* para executar agora.`,
+  ].join('\n');
+  return {
+    success: false,
+    bloqueado_por_guarda: true,
+    codigo_confirmacao: codigo,
+    expira_em_minutos: 10,
+    mensagem: msg,
+    mensagem_formatada_whatsapp: msg,
+  };
+}
+
+function auditStamp(responsavel) {
+  const who = String(responsavel || 'Equipe').trim() || 'Equipe';
+  const now = new Date();
+  const dt = now.toLocaleString('pt-BR', {
+    timeZone: 'America/Campo_Grande',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `[Muse: ${who} em ${dt}]`;
 }
 
 function getAdminSupabase() {
@@ -280,10 +363,188 @@ async function calcularSaldoLocacao(supabase, locacao) {
   };
 }
 
+async function buildRelatorioData(supabase, tipoRaw, refRaw) {
+  const hoje = todayISO();
+  const tipo = String(tipoRaw || 'mes').trim().toLowerCase() === 'dia' ? 'dia' : 'mes';
+  const ref = tipo === 'dia'
+    ? (parseDateISO(refRaw) || hoje)
+    : (/^\d{4}-\d{2}$/.test(String(refRaw || '').trim()) ? String(refRaw).trim() : hoje.slice(0, 7));
+
+  const inicio = tipo === 'dia' ? ref : `${ref}-01`;
+  const fim = tipo === 'dia'
+    ? ref
+    : (() => {
+        const [y, m] = ref.split('-').map(Number);
+        const lastDay = new Date(y, m, 0).getDate();
+        return `${ref}-${String(lastDay).padStart(2, '0')}`;
+      })();
+
+  const [
+    { data: veiculos },
+    { data: locacoes },
+    { data: clientes },
+    { data: movsPeriodo },
+    { data: movsLoc },
+    fin,
+  ] = await Promise.all([
+    supabase.from('veiculos').select('id, marca, modelo, placa, ano, valor_diaria, status'),
+    supabase.from('locacoes').select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, status'),
+    supabase.from('clientes').select('id, nome, documento, celular'),
+    supabase
+      .from('movimentacoes_financeiras')
+      .select('id, tipo, categoria, valor, data_movimentacao, descricao, locacao_id')
+      .gte('data_movimentacao', inicio)
+      .lte('data_movimentacao', fim)
+      .order('data_movimentacao', { ascending: false }),
+    supabase.from('movimentacoes_financeiras').select('locacao_id, tipo, valor').not('locacao_id', 'is', null),
+    fetchDashboardFinanceiro(supabase, `${hoje.slice(0, 7)}-01`),
+  ]);
+
+  const vList = veiculos || [];
+  const lList = locacoes || [];
+  const cMap = new Map((clientes || []).map((c) => [c.id, c]));
+  const vMap = new Map(vList.map((v) => [v.id, v]));
+  const mList = movsPeriodo || [];
+
+  const recebimentos = mList.filter((m) => String(m.tipo || '').toLowerCase() === 'entrada');
+  const recebido = Math.round(recebimentos.reduce((acc, m) => acc + Number(m.valor || 0), 0) * 100) / 100;
+  const seguros = Math.round(
+    recebimentos
+      .filter((m) => String(m.categoria || '').toLowerCase() === 'seguro')
+      .reduce((acc, m) => acc + Number(m.valor || 0), 0) * 100
+  ) / 100;
+  const saidas = Math.round(
+    mList
+      .filter((m) => String(m.tipo || '').toLowerCase() === 'saida')
+      .reduce((acc, m) => acc + Number(m.valor || 0), 0) * 100
+  ) / 100;
+
+  const pagoPorLoc = new Map();
+  (movsLoc || []).forEach((m) => {
+    if (m.locacao_id && String(m.tipo || '').toLowerCase() === 'entrada') {
+      pagoPorLoc.set(m.locacao_id, (pagoPorLoc.get(m.locacao_id) || 0) + Number(m.valor || 0));
+    }
+  });
+
+  const ativas = lList.filter((l) => l.status === 'ativa');
+  const pendente = Math.round(
+    ativas.reduce((acc, l) => acc + Math.max(0, Number(l.valor_total || 0) - (pagoPorLoc.get(l.id) || 0)), 0) * 100
+  ) / 100;
+
+  const atrasadas = ativas
+    .filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje)
+    .map((l) => {
+      const c = cMap.get(l.cliente_id);
+      const v = vMap.get(l.veiculo_id);
+      return {
+        id: l.id,
+        cliente_nome: c?.nome || 'Cliente',
+        cliente_celular: c?.celular || null,
+        veiculo_placa: v?.placa || null,
+        data_entrega: formatDateBR(l.data_entrega),
+        dias_atraso: diffDays(String(l.data_entrega).slice(0, 10), hoje),
+        valor_total: Number(l.valor_total || 0),
+      };
+    });
+  const valorAtrasado = Math.round(atrasadas.reduce((acc, a) => acc + a.valor_total, 0) * 100) / 100;
+
+  const locacoesPeriodo = lList.filter((l) => {
+    const dt = String(l.data_locacao || '').slice(0, 10);
+    return dt >= inicio && dt <= fim;
+  });
+
+  // Ranking de carros mais locados no período (ou geral se dia vazio)
+  const baseRanking = locacoesPeriodo.length > 0 ? locacoesPeriodo : lList;
+  const statsCarros = new Map();
+  baseRanking.forEach((l) => {
+    const v = vMap.get(l.veiculo_id);
+    if (!v) return;
+    const prev = statsCarros.get(v.id) || {
+      veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(),
+      placa: v.placa || '-',
+      qtd: 0,
+      faturado: 0,
+    };
+    prev.qtd += 1;
+    prev.faturado = Math.round((prev.faturado + Number(l.valor_total || 0)) * 100) / 100;
+    statsCarros.set(v.id, prev);
+  });
+  const maisLocados = [...statsCarros.values()].sort((a, b) => b.qtd - a.qtd || b.faturado - a.faturado).slice(0, 8);
+
+  const carrosParados = vList
+    .filter((v) => v.status === 'disponivel' || v.status === 'manutencao')
+    .map((v) => ({
+      veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(),
+      placa: v.placa || '-',
+      status: v.status,
+      diaria: Number(v.valor_diaria || 0),
+    }));
+
+  const periodoLabel = tipo === 'dia' ? formatDateBR(ref) : `${ref.slice(5, 7)}/${ref.slice(0, 4)}`;
+  return {
+    tipo,
+    ref,
+    periodoLabel,
+    periodoSlug: `${tipo}_${ref}`,
+    titulo: tipo === 'dia' ? 'Fechamento Diário — Oliveira Veículos' : 'Fechamento Mensal — Oliveira Veículos',
+    geradoEm: new Date().toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande', dateStyle: 'short', timeStyle: 'short' }),
+    recebido,
+    seguros,
+    saidas,
+    pendente,
+    saldoCaixa: fin.saldo_caixa,
+    qtdLocacoesPeriodo: locacoesPeriodo.length,
+    qtdAtrasadas: atrasadas.length,
+    valorAtrasado,
+    frota: {
+      total: vList.length,
+      disponiveis: vList.filter((v) => v.status === 'disponivel').length,
+      locados: vList.filter((v) => v.status === 'locado').length,
+      manutencao: vList.filter((v) => v.status === 'manutencao').length,
+    },
+    atrasadas,
+    maisLocados,
+    carrosParados,
+    recebimentos,
+  };
+}
+
+// ── GET /api/muse-relatorio-pdf?tipo=dia|mes&ref=...&sig=<hmac> ──────────────
+export async function handleMuseRelatorioPdf(request, response) {
+  if (request.method !== 'GET') return response.status(405).json({ error: 'Use GET.' });
+  const tipo = String(request.query?.tipo || 'mes').trim().toLowerCase() === 'dia' ? 'dia' : 'mes';
+  const ref = String(request.query?.ref || (tipo === 'dia' ? todayISO() : todayISO().slice(0, 7))).trim();
+  const sig = String(request.query?.sig || '').trim();
+
+  const headerAuth = isAuthorizedMuse(request);
+  const expectedSig = signRelatorioPdf(tipo, ref);
+  const sigValid = Boolean(expectedSig && sig && safeEqual(sig, expectedSig));
+  if (!headerAuth.ok && !sigValid) {
+    return response.status(401).json({ error: 'Link ou token inválido para baixar o relatório.' });
+  }
+
+  try {
+    const supabase = getAdminSupabase();
+    const data = await buildRelatorioData(supabase, tipo, ref);
+    const { buffer, filename } = generateRelatorioPdfBuffer(data);
+
+    response.setHeader('Content-Type', 'application/pdf');
+    response.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    response.setHeader('Cache-Control', 'private, max-age=180');
+    return response.status(200).send(buffer);
+  } catch (e) {
+    console.error('[muse-relatorio-pdf] erro:', e?.message || e);
+    return response.status(500).json({ error: 'Erro ao gerar relatório PDF.' });
+  }
+}
+
 // ── Roteador principal das rotas muse-* ──────────────────────────────────────
 export default async function museRouter(endpoint, request, response) {
   if (endpoint === 'muse-contrato-pdf') {
     return handleMuseContratoPdf(request, response);
+  }
+  if (endpoint === 'muse-relatorio-pdf') {
+    return handleMuseRelatorioPdf(request, response);
   }
 
   const auth = isAuthorizedMuse(request);
@@ -619,6 +880,15 @@ export default async function museRouter(endpoint, request, response) {
       if (body.observacoes) obsParts.push(String(body.observacoes).trim());
       if (body.cnh_numero) obsParts.push(`CNH: ${String(body.cnh_numero).trim()}`);
       if (body.foto_cnh_url) obsParts.push(`Foto CNH: ${String(body.foto_cnh_url).trim()}`);
+      obsParts.push(auditStamp(body.responsavel));
+
+      const guard = requireTwoStepConfirmation(
+        'muse-cadastrar-cliente',
+        body,
+        `${cpfDigits}:${nome.toLowerCase()}`,
+        `👤 *${jaExiste ? 'Atualizar' : 'Cadastrar'} cliente:* ${nome}\n🪪 ${cpfDigits.length === 14 ? 'CNPJ' : 'CPF'}: ${formatCpfCnpj(cpfDigits)}\n📱 Celular: ${celular}\n📍 Endereço: ${endereco}`
+      );
+      if (guard) return response.status(200).json(guard);
 
       const payload = {
         nome,
@@ -795,7 +1065,15 @@ export default async function museRouter(endpoint, request, response) {
       const obsParts = [];
       if (body.observacoes) obsParts.push(String(body.observacoes).trim());
       if (body.km_saida) obsParts.push(`KM saída: ${body.km_saida}`);
-      if (body.responsavel) obsParts.push(`Lançado por: ${body.responsavel}`);
+      obsParts.push(auditStamp(body.responsavel));
+
+      const guardLoc = requireTwoStepConfirmation(
+        'muse-criar-locacao',
+        body,
+        `${cliente.id}:${veiculo.id}:${dataLocacao}:${dataEntrega}:${valorTotal}`,
+        `🚗 *Abrir nova locação:*\n👤 Cliente: *${cliente.nome}*\n🚘 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})\n📅 Período: ${formatDateBR(dataLocacao)} a ${formatDateBR(dataEntrega)} (${dias} dia(s))\n💰 Total: *${formatCurrencyBRL(valorTotal)}* (diária ${formatCurrencyBRL(valorDiaria)})${valorCaucao > 0 ? ` | Caução: ${formatCurrencyBRL(valorCaucao)}` : ''}`
+      );
+      if (guardLoc) return response.status(200).json(guardLoc);
 
       const { data: created, error } = await supabase
         .from('locacoes')
@@ -866,9 +1144,17 @@ export default async function museRouter(endpoint, request, response) {
       if (body.km_devolucao) obsExtra.push(`KM devolução: ${body.km_devolucao}`);
       if (body.avarias) obsExtra.push(`Avarias: ${body.avarias}`);
       if (diasAtraso > 0) obsExtra.push(`Atraso: ${diasAtraso} dia(s) (${formatCurrencyBRL(valorAtraso)})`);
-      if (body.responsavel) obsExtra.push(`Finalizado por: ${body.responsavel}`);
+      obsExtra.push(auditStamp(body.responsavel));
 
       const novoTotal = Number(body.valor_final ?? (Number(full.locacao.valor_total || 0) + valorAtraso));
+
+      const guardFin = requireTwoStepConfirmation(
+        'muse-finalizar-locacao',
+        body,
+        `${locacaoId}:${dataDev}:${novoTotal}`,
+        `✅ *Finalizar devolução da Locação #${locacaoId}:*\n👤 Cliente: *${full.cliente?.nome || ''}*\n🚗 Veículo: *${full.veiculo?.placa || ''}* → volta para *${body.enviar_manutencao ? 'MANUTENÇÃO' : 'DISPONÍVEL'}*\n📅 Devolução: ${formatDateBR(dataDev)}${diasAtraso > 0 ? ` (${diasAtraso}d atraso = +${formatCurrencyBRL(valorAtraso)})` : ''}\n💰 Valor final: *${formatCurrencyBRL(novoTotal)}*`
+      );
+      if (guardFin) return response.status(200).json(guardFin);
 
       const { data: updated, error } = await supabase
         .from('locacoes')
@@ -953,12 +1239,20 @@ export default async function museRouter(endpoint, request, response) {
           : cfg.rotulo)
       ).trim();
 
+      const guardPag = requireTwoStepConfirmation(
+        'muse-registrar-pagamento',
+        body,
+        `${locacaoId || 0}:${tipoLancamento}:${valor}:${dataPag}`,
+        `💰 *Registrar ${cfg.rotulo}:*\n📋 ${descricaoBase}\n💵 Valor: *${formatCurrencyBRL(valor)}* (${forma})\n📅 Data: ${formatDateBR(dataPag)}\n👤 Responsável: ${recebidoPor}`
+      );
+      if (guardPag) return response.status(200).json(guardPag);
+
       const { data: mov, error } = await supabase
         .from('movimentacoes_financeiras')
         .insert({
           tipo: cfg.tipo,
           categoria: cfg.categoria,
-          descricao: `${descricaoBase} [${forma} | ${cfg.tipo === 'saida' ? 'Pago por' : 'Recebido por'}: ${recebidoPor}]`,
+          descricao: `${descricaoBase} [${forma} | ${cfg.tipo === 'saida' ? 'Pago por' : 'Recebido por'}: ${recebidoPor}] ${auditStamp(recebidoPor)}`,
           valor,
           data_movimentacao: dataPag,
           locacao_id: locacaoId,
@@ -1046,6 +1340,14 @@ export default async function museRouter(endpoint, request, response) {
         ? body.fotos.filter(Boolean)
         : (body.foto_url ? [String(body.foto_url)] : []);
 
+      const guardVist = requireTwoStepConfirmation(
+        'muse-registrar-vistoria',
+        body,
+        `${locacaoId || 0}:${veiculo.id}:${tipoVistoria}:${body.quilometragem ?? ''}`,
+        `📸 *Registrar vistoria de ${tipoVistoria === 'devolucao' ? 'Devolução' : 'Saída'}:*\n🚗 Veículo: *${veiculo.marca} ${veiculo.modelo}* (${veiculo.placa})\n🛣️ KM: ${body.quilometragem ?? 'não informado'} | Fotos: ${fotos.length}\n⚠️ Avarias: ${body.avarias || 'Nenhuma'}`
+      );
+      if (guardVist) return response.status(200).json(guardVist);
+
       const { data: vistoria, error } = await supabase
         .from('vistorias')
         .insert({
@@ -1061,7 +1363,7 @@ export default async function museRouter(endpoint, request, response) {
           nome_condutor: body.nome_condutor || full?.cliente?.nome || null,
           data_vistoria: parseDateISO(body.data_vistoria || todayISO()),
           avarias: body.avarias ? String(body.avarias).trim() : null,
-          observacoes: body.observacoes ? String(body.observacoes).trim() : null,
+          observacoes: [body.observacoes ? String(body.observacoes).trim() : '', auditStamp(body.responsavel || body.nome_vistoriador)].filter(Boolean).join(' | ') || null,
           fotos,
           nome_vistoriador: String(body.responsavel || body.nome_vistoriador || 'Equipe').trim(),
         })
@@ -1086,13 +1388,69 @@ export default async function museRouter(endpoint, request, response) {
       });
     }
 
-    // 9. DELETE ou POST /api/muse-excluir-locacao
+    // 8D. GET /api/muse-relatorio?tipo=dia|mes&ref=YYYY-MM-DD|YYYY-MM — fechamento + link do PDF bonito
+    if (endpoint === 'muse-relatorio') {
+      const data = await buildRelatorioData(supabase, query.tipo, query.ref || query.mes || query.data);
+      const pdfUrl = buildRelatorioPdfUrl(data.tipo, data.ref);
+      const msg = [
+        `📊 *${data.titulo} (${data.periodoLabel})*`,
+        '',
+        `💰 *Financeiro:*`,
+        `• Recebido: *${formatCurrencyBRL(data.recebido)}* (Seguros: ${formatCurrencyBRL(data.seguros)})`,
+        `• Pendente (ativas): *${formatCurrencyBRL(data.pendente)}*`,
+        `• Atrasadas: *${data.qtdAtrasadas}* (${formatCurrencyBRL(data.valorAtrasado)})`,
+        `• Saldo caixa: *${formatCurrencyBRL(data.saldoCaixa)}*`,
+        '',
+        `🚗 *Frota:* ${data.frota.disponiveis} livres | ${data.frota.locados} locados | ${data.frota.manutencao} manutenção`,
+        ...(data.maisLocados.length > 0
+          ? ['', `🏆 *Mais locados:*`, ...data.maisLocados.slice(0, 3).map((v) => `• ${v.veiculo} (${v.placa}) — ${v.qtd}x (${formatCurrencyBRL(v.faturado)})`)]
+          : []),
+        '',
+        `📄 *Relatório PDF completo:* ${pdfUrl}`,
+      ].join('\n');
+
+      return response.json({
+        success: true,
+        relatorio: {
+          tipo: data.tipo,
+          periodo: data.periodoLabel,
+          recebido: data.recebido,
+          seguros: data.seguros,
+          saidas: data.saidas,
+          pendente: data.pendente,
+          saldo_caixa: data.saldoCaixa,
+          qtd_locacoes_periodo: data.qtdLocacoesPeriodo,
+          qtd_atrasadas: data.qtdAtrasadas,
+          valor_atrasado: data.valorAtrasado,
+          frota: data.frota,
+          mais_locados: data.maisLocados,
+          carros_parados: data.carrosParados,
+        },
+        relatorio_pdf_url: pdfUrl,
+        mensagem_formatada_whatsapp: msg,
+      });
+    }
+
+    // 9. DELETE ou POST /api/muse-excluir-locacao — exclusão exige confirmação em 2 etapas
     if (endpoint === 'muse-excluir-locacao') {
       const locacaoId = query.id || body.locacao_id || body.id;
       if (!locacaoId) return response.status(400).json({ error: 'Informe locacao_id.' });
 
       const full = await fetchLocacaoCompleta(supabase, locacaoId);
       if (!full) return response.status(404).json({ error: `Locação #${locacaoId} não encontrada.` });
+
+      const confirmPayload = {
+        confirmacao: body.confirmacao ?? query.confirmacao,
+        codigo_confirmacao: body.codigo_confirmacao ?? query.codigo_confirmacao,
+      };
+      const guardDel = requireTwoStepConfirmation(
+        'muse-excluir-locacao',
+        confirmPayload,
+        `${locacaoId}`,
+        `🗑️ *Excluir permanentemente a Locação #${locacaoId}:*\n👤 Cliente: *${full.cliente?.nome || ''}*\n🚗 Veículo: *${full.veiculo?.marca || ''} ${full.veiculo?.modelo || ''}* (${full.veiculo?.placa || ''})\n💰 Valor: ${formatCurrencyBRL(full.locacao.valor_total)}`,
+        true
+      );
+      if (guardDel) return response.status(200).json(guardDel);
 
       const { error } = await supabase.from('locacoes').delete().eq('id', locacaoId);
       if (error) throw error;
@@ -1101,9 +1459,11 @@ export default async function museRouter(endpoint, request, response) {
         await supabase.from('veiculos').update({ status: 'disponivel' }).eq('id', full.veiculo.id);
       }
 
+      const msgDel = `🗑️ Locação *#${locacaoId}* excluída com sucesso${full.veiculo ? ` e veículo *${full.veiculo.placa}* liberado` : ''}. ${auditStamp(body.responsavel)}`;
       return response.json({
         success: true,
-        mensagem: `Locação #${locacaoId} excluída com sucesso${full.veiculo ? ` e veículo ${full.veiculo.placa} liberado` : ''}.`,
+        mensagem: msgDel,
+        mensagem_formatada_whatsapp: msgDel,
       });
     }
 
