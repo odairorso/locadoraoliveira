@@ -121,6 +121,7 @@ export default async function handler(request, response) {
         return await receitaPorVeiculoHandler(request, response);
 
       case 'muse-resumo':
+      case 'muse-alertas':
       case 'muse-veiculos':
       case 'muse-clientes':
       case 'muse-cadastrar-cliente':

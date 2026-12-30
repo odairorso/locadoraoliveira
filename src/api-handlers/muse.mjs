@@ -6,7 +6,9 @@ import {
   formatDateBR,
 } from './contractPdfServer.mjs';
 
-const PUBLIC_BASE_URL = (process.env.PUBLIC_APP_URL || 'https://oliveiraaluguelcarros.com.br').replace(/\/+$/, '');
+const PUBLIC_BASE_URL = (process.env.PUBLIC_APP_URL || 'https://www.oliveiraaluguelcarros.com.br').replace(/\/+$/, '');
+const CHAVE_PIX_PADRAO = '17909442000158';
+const TITULAR_PIX_PADRAO = 'L DOS SANTOS DE OLIVEIRA LTDA (Oliveira Veículos)';
 
 function safeEqual(a, b) {
   const sA = String(a || '');
@@ -178,6 +180,57 @@ export async function handleMuseContratoPdf(request, response) {
   }
 }
 
+function buildCobrancaWhatsApp({ clienteNome, veiculoNome, placa, dataEntrega, diasAtraso, valorDevido, valorAtrasoEstimado }) {
+  const primeiroNome = String(clienteNome || 'cliente').trim().split(/\s+/)[0];
+  const linhas = [
+    `Olá ${primeiroNome}, tudo bem? Aqui é da *Oliveira Veículos*.`,
+    `Constatamos que a locação do veículo *${veiculoNome || 'veículo'}*${placa ? ` (placa *${placa}*)` : ''} venceu em *${formatDateBR(dataEntrega)}* (*${diasAtraso} dia(s) de atraso*).`,
+    `Valor em aberto: *${formatCurrencyBRL(valorDevido)}*${valorAtrasoEstimado > 0 ? ` (diárias extras estimadas: ${formatCurrencyBRL(valorAtrasoEstimado)})` : ''}.`,
+    `Para regularizar via *PIX*:`,
+    `• Chave CNPJ: \`${CHAVE_PIX_PADRAO}\``,
+    `• Favorecido: ${TITULAR_PIX_PADRAO}`,
+    `Por favor, nos envie o comprovante ou confirme a previsão de devolução/renovação. Obrigado!`,
+  ];
+  return linhas.join('\n');
+}
+
+async function fetchDashboardFinanceiro(supabase, inicioMes) {
+  const [{ data: movMes, error: e1 }, { data: movSaldo, error: e2 }, { data: manutencoes, error: e3 }] = await Promise.all([
+    supabase
+      .from('movimentacoes_financeiras')
+      .select('tipo, valor, categoria')
+      .eq('tipo', 'entrada')
+      .gte('data_movimentacao', inicioMes),
+    supabase.from('movimentacoes_financeiras').select('tipo, valor'),
+    supabase.from('manutencoes').select('valor'),
+  ]);
+  if (e1) throw e1;
+  if (e2) throw e2;
+  if (e3) throw e3;
+
+  const receitaMes = Math.round((movMes || []).reduce((acc, m) => acc + Number(m.valor || 0), 0) * 100) / 100;
+  const receitaSeguros = Math.round(
+    (movMes || [])
+      .filter((m) => String(m.categoria || '').toLowerCase() === 'seguro')
+      .reduce((acc, m) => acc + Number(m.valor || 0), 0) * 100
+  ) / 100;
+  const saldoMov = (movSaldo || []).reduce(
+    (acc, m) => (m.tipo === 'entrada' ? acc + Number(m.valor || 0) : acc - Number(m.valor || 0)),
+    0
+  );
+  const totalManut = (manutencoes || []).reduce((acc, m) => acc + Number(m.valor || 0), 0);
+  const saldoCaixa = Math.round((saldoMov - totalManut) * 100) / 100;
+
+  return {
+    receita_mes: receitaMes,
+    receita_mes_formatada: formatCurrencyBRL(receitaMes),
+    receita_seguros: receitaSeguros,
+    receita_seguros_formatada: formatCurrencyBRL(receitaSeguros),
+    saldo_caixa: saldoCaixa,
+    saldo_caixa_formatado: formatCurrencyBRL(saldoCaixa),
+  };
+}
+
 // ── Roteador principal das rotas muse-* ──────────────────────────────────────
 export default async function museRouter(endpoint, request, response) {
   if (endpoint === 'muse-contrato-pdf') {
@@ -194,26 +247,25 @@ export default async function museRouter(endpoint, request, response) {
   const query = request.query || {};
 
   try {
-    // 1. GET /api/muse-resumo — painel do dia/mês
+    // 1. GET /api/muse-resumo — painel do dia/mês (mesmo cálculo exato do Dashboard)
     if (endpoint === 'muse-resumo') {
       const hoje = todayISO();
       const inicioMes = `${hoje.slice(0, 7)}-01`;
-      const [{ data: veiculos }, { data: locacoes }, { data: movs }] = await Promise.all([
+      const [{ data: veiculos }, { data: locacoes }, { data: clientes }, fin] = await Promise.all([
         supabase.from('veiculos').select('id, marca, modelo, placa, ano, valor_diaria, status'),
-        supabase.from('locacoes').select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, status'),
-        supabase.from('movimentacoes').select('tipo, valor, data, descricao').gte('data', inicioMes),
+        supabase.from('locacoes').select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, valor_caucao, status'),
+        supabase.from('clientes').select('id, nome, documento, celular'),
+        fetchDashboardFinanceiro(supabase, inicioMes),
       ]);
 
       const vList = veiculos || [];
       const lList = locacoes || [];
-      const mList = movs || [];
+      const cMap = new Map((clientes || []).map((c) => [c.id, c]));
+      const vMap = new Map(vList.map((v) => [v.id, v]));
 
       const ativas = lList.filter((l) => l.status === 'ativa');
       const atrasadas = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje);
       const devolucaoHoje = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) === hoje);
-      const entradasMes = mList
-        .filter((m) => String(m.tipo || '').toLowerCase() === 'entrada')
-        .reduce((acc, m) => acc + Number(m.valor || 0), 0);
 
       return response.json({
         success: true,
@@ -231,18 +283,146 @@ export default async function museRouter(endpoint, request, response) {
           ativas: ativas.length,
           devolucao_hoje: devolucaoHoje.length,
           atrasadas: atrasadas.length,
-          lista_atrasadas: atrasadas.map((l) => ({
-            id: l.id,
-            veiculo_id: l.veiculo_id,
-            data_entrega: formatDateBR(l.data_entrega),
-            valor_total: Number(l.valor_total || 0),
-          })),
+          lista_atrasadas: atrasadas.map((l) => {
+            const c = cMap.get(l.cliente_id);
+            const v = vMap.get(l.veiculo_id);
+            const entregaIso = String(l.data_entrega).slice(0, 10);
+            const diasAtraso = diffDays(entregaIso, hoje);
+            const valorAtrasoEstimado = Math.round(diasAtraso * Number(l.valor_diaria || 0) * 100) / 100;
+            const veiculoNome = v ? `${v.marca} ${v.modelo} ${v.ano || ''}`.trim() : 'Veículo';
+            return {
+              id: l.id,
+              cliente_nome: c?.nome || null,
+              cliente_celular: c?.celular || null,
+              veiculo_id: l.veiculo_id,
+              veiculo_nome: veiculoNome,
+              veiculo_placa: v?.placa || null,
+              data_entrega: formatDateBR(l.data_entrega),
+              dias_atraso: diasAtraso,
+              valor_total: Number(l.valor_total || 0),
+              valor_atraso_estimado: valorAtrasoEstimado,
+              contrato_pdf_url: buildContractPdfUrl(l.id),
+              mensagem_cobranca_whatsapp: buildCobrancaWhatsApp({
+                clienteNome: c?.nome,
+                veiculoNome,
+                placa: v?.placa,
+                dataEntrega: l.data_entrega,
+                diasAtraso,
+                valorDevido: Number(l.valor_total || 0),
+                valorAtrasoEstimado,
+              }),
+            };
+          }),
         },
         financeiro_mes: {
           mes_referencia: hoje.slice(0, 7),
-          total_recebido_mes: Math.round(entradasMes * 100) / 100,
-          total_recebido_formatado: formatCurrencyBRL(entradasMes),
+          receita_mes: fin.receita_mes,
+          receita_mes_formatada: fin.receita_mes_formatada,
+          receita_seguros: fin.receita_seguros,
+          receita_seguros_formatada: fin.receita_seguros_formatada,
+          saldo_caixa: fin.saldo_caixa,
+          saldo_caixa_formatado: fin.saldo_caixa_formatado,
+          total_recebido_mes: fin.receita_mes,
+          total_recebido_formatado: fin.receita_mes_formatada,
         },
+      });
+    }
+
+    // 1B. GET /api/muse-alertas — aviso da manhã: devoluções hoje, atrasadas com cobrança Pix, pendentes e carros livres
+    if (endpoint === 'muse-alertas') {
+      const hoje = todayISO();
+      const inicioMes = `${hoje.slice(0, 7)}-01`;
+      const [{ data: veiculos }, { data: locacoes }, { data: clientes }, { data: movsLoc }, fin] = await Promise.all([
+        supabase.from('veiculos').select('id, marca, modelo, placa, ano, valor_diaria, status'),
+        supabase.from('locacoes').select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, valor_caucao, status').order('data_entrega', { ascending: true }),
+        supabase.from('clientes').select('id, nome, documento, celular'),
+        supabase.from('movimentacoes_financeiras').select('locacao_id, tipo, valor').not('locacao_id', 'is', null),
+        fetchDashboardFinanceiro(supabase, inicioMes),
+      ]);
+
+      const vList = veiculos || [];
+      const lList = locacoes || [];
+      const cMap = new Map((clientes || []).map((c) => [c.id, c]));
+      const vMap = new Map(vList.map((v) => [v.id, v]));
+
+      // Soma pagamentos recebidos por locacao_id
+      const pagoPorLocacao = new Map();
+      (movsLoc || []).forEach((m) => {
+        if (m.locacao_id && m.tipo === 'entrada') {
+          pagoPorLocacao.set(m.locacao_id, (pagoPorLocacao.get(m.locacao_id) || 0) + Number(m.valor || 0));
+        }
+      });
+
+      const enrich = (l) => {
+        const c = cMap.get(l.cliente_id);
+        const v = vMap.get(l.veiculo_id);
+        const entregaIso = String(l.data_entrega || '').slice(0, 10);
+        const diasAtraso = entregaIso && entregaIso < hoje ? diffDays(entregaIso, hoje) : 0;
+        const valorTotal = Number(l.valor_total || 0);
+        const valorPago = Math.round((pagoPorLocacao.get(l.id) || 0) * 100) / 100;
+        const saldoPendente = Math.max(0, Math.round((valorTotal - valorPago) * 100) / 100);
+        const valorAtrasoEstimado = Math.round(diasAtraso * Number(l.valor_diaria || 0) * 100) / 100;
+        const veiculoNome = v ? `${v.marca} ${v.modelo} ${v.ano || ''}`.trim() : 'Veículo';
+        const base = {
+          id: l.id,
+          cliente_nome: c?.nome || 'Cliente',
+          cliente_celular: c?.celular || null,
+          veiculo_nome: veiculoNome,
+          veiculo_placa: v?.placa || null,
+          data_locacao: formatDateBR(l.data_locacao),
+          data_entrega: formatDateBR(l.data_entrega),
+          valor_total: valorTotal,
+          valor_pago: valorPago,
+          saldo_pendente: saldoPendente,
+          contrato_pdf_url: buildContractPdfUrl(l.id),
+        };
+        if (diasAtraso > 0) {
+          base.dias_atraso = diasAtraso;
+          base.valor_atraso_estimado = valorAtrasoEstimado;
+          base.chave_pix = CHAVE_PIX_PADRAO;
+          base.mensagem_cobranca_whatsapp = buildCobrancaWhatsApp({
+            clienteNome: c?.nome,
+            veiculoNome,
+            placa: v?.placa,
+            dataEntrega: l.data_entrega,
+            diasAtraso,
+            valorDevido: saldoPendente > 0 ? saldoPendente : valorTotal,
+            valorAtrasoEstimado,
+          });
+        }
+        return base;
+      };
+
+      const ativas = lList.filter((l) => l.status === 'ativa');
+      const devolucoesHoje = ativas.filter((l) => String(l.data_entrega || '').slice(0, 10) === hoje).map(enrich);
+      const atrasadas = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje).map(enrich);
+      const pagamentosPendentes = ativas
+        .map(enrich)
+        .filter((l) => l.saldo_pendente > 0);
+      const carrosLivres = vList
+        .filter((v) => v.status === 'disponivel')
+        .map((v) => ({
+          id: v.id,
+          veiculo: `${v.marca} ${v.modelo} ${v.ano || ''}`.trim(),
+          placa: v.placa,
+          diaria: Number(v.valor_diaria || 0),
+        }));
+
+      return response.json({
+        success: true,
+        data_referencia: hoje,
+        chave_pix: CHAVE_PIX_PADRAO,
+        resumo_financeiro: fin,
+        contadores: {
+          devolucoes_hoje: devolucoesHoje.length,
+          atrasadas: atrasadas.length,
+          pagamentos_pendentes: pagamentosPendentes.length,
+          carros_livres: carrosLivres.length,
+        },
+        devolucoes_hoje: devolucoesHoje,
+        atrasadas,
+        pagamentos_pendentes: pagamentosPendentes,
+        carros_livres: carrosLivres,
       });
     }
 
@@ -591,15 +771,15 @@ export default async function museRouter(endpoint, request, response) {
         const forma = String(body.forma_pagamento || 'Pix').trim();
         const recebidoPor = String(body.recebido_por || body.responsavel || 'Equipe').trim();
         const { data: mov } = await supabase
-          .from('movimentacoes')
+          .from('movimentacoes_financeiras')
           .insert({
             tipo: 'entrada',
-            categoria: 'Locação',
+            categoria: 'locacao',
             descricao: `Locação #${locacaoId} - ${full.cliente?.nome || 'Cliente'} (${full.veiculo?.placa || ''}) [${forma} | Recebido por: ${recebidoPor}]`,
             valor: valorPago,
-            data: dataDev,
+            data_movimentacao: dataDev,
             locacao_id: Number(locacaoId),
-            veiculo_id: full.veiculo?.id || null,
+            cliente_id: full.cliente?.id || null,
           })
           .select()
           .single();
@@ -632,15 +812,15 @@ export default async function museRouter(endpoint, request, response) {
       const descricaoBase = String(body.descricao || (locacaoId ? `Pagamento Locação #${locacaoId}` : 'Recebimento Locação')).trim();
 
       const { data: mov, error } = await supabase
-        .from('movimentacoes')
+        .from('movimentacoes_financeiras')
         .insert({
           tipo: 'entrada',
-          categoria: 'Locação',
+          categoria: 'locacao',
           descricao: `${descricaoBase} [${forma} | Recebido por: ${recebidoPor}]`,
           valor,
-          data: dataPag,
+          data_movimentacao: dataPag,
           locacao_id: locacaoId,
-          veiculo_id: body.veiculo_id ? Number(body.veiculo_id) : null,
+          cliente_id: body.cliente_id ? Number(body.cliente_id) : null,
         })
         .select()
         .single();
