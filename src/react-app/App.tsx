@@ -1,21 +1,31 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/react-app/contexts/AuthContext";
 import { ThemeProvider } from "@/react-app/contexts/ThemeContext";
 import Layout from "@/react-app/components/Layout";
-import HomePage from "@/react-app/pages/Home";
-import ClientesPage from "@/react-app/pages/Clientes";
-import VeiculosPage from "@/react-app/pages/Veiculos";
-import LocacoesPage from "@/react-app/pages/Locacoes";
-import ManutencaoPage from "@/react-app/pages/Manutencao";
-import RelatoriosPage from "@/react-app/pages/Relatorios";
-import ChecklistDashboard from "@/react-app/pages/ChecklistDashboard";
-import VistoriaForm from "@/react-app/pages/VistoriaForm";
-import VistoriaDetalhes from "@/react-app/pages/VistoriaDetalhes";
-import CatalogoClientePage from "@/react-app/pages/CatalogoCliente";
-import LoginPage from "@/react-app/pages/Login";
-import ConfiguracoesPage from "@/react-app/pages/Configuracoes";
-import ReservasPage from "@/react-app/pages/Reservas";
-import MeuPerfilPage from "@/react-app/pages/MeuPerfil";
+
+const HomePage = lazy(() => import("@/react-app/pages/Home"));
+const ClientesPage = lazy(() => import("@/react-app/pages/Clientes"));
+const VeiculosPage = lazy(() => import("@/react-app/pages/Veiculos"));
+const LocacoesPage = lazy(() => import("@/react-app/pages/Locacoes"));
+const ManutencaoPage = lazy(() => import("@/react-app/pages/Manutencao"));
+const RelatoriosPage = lazy(() => import("@/react-app/pages/Relatorios"));
+const ChecklistDashboard = lazy(() => import("@/react-app/pages/ChecklistDashboard"));
+const VistoriaForm = lazy(() => import("@/react-app/pages/VistoriaForm"));
+const VistoriaDetalhes = lazy(() => import("@/react-app/pages/VistoriaDetalhes"));
+const CatalogoClientePage = lazy(() => import("@/react-app/pages/CatalogoCliente"));
+const LoginPage = lazy(() => import("@/react-app/pages/Login"));
+const ConfiguracoesPage = lazy(() => import("@/react-app/pages/Configuracoes"));
+const ReservasPage = lazy(() => import("@/react-app/pages/Reservas"));
+const MeuPerfilPage = lazy(() => import("@/react-app/pages/MeuPerfil"));
+
+function PageLoader() {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center">
+      <div className="w-8 h-8 border-4 border-amber-500 border-t-transparent rounded-full animate-spin" />
+    </div>
+  );
+}
 
 function AppRoutes() {
   const { isFuncionario, isAdmin, isCliente, user, loading } = useAuth();
@@ -34,6 +44,7 @@ function AppRoutes() {
 
   return (
     <Layout>
+      <Suspense fallback={<PageLoader />}>
       <Routes>
         {/* Rota inicial: se funcionário/dono abre Dashboard, se cliente abre Catálogo, se visitante abre Login */}
         <Route path="/" element={
@@ -63,6 +74,7 @@ function AppRoutes() {
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Suspense>
     </Layout>
   );
 }

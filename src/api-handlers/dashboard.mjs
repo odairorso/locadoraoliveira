@@ -51,6 +51,20 @@ function getLocalYmd(date) {
   return `${y}-${m}-${d}`;
 }
 
+async function fetchAllPaginated(queryFactory, pageSize = 1000) {
+  const all = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await queryFactory().range(from, from + pageSize - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
+}
+
 async function handleBasicStats(supabase, response) {
   const hoje = new Date();
   const anoAtual = hoje.getFullYear();
@@ -60,33 +74,33 @@ async function handleBasicStats(supabase, response) {
   // Primeiro dia do mês atual, em data local (não UTC)
   const primeiroDiaMes = getLocalYmd(new Date(anoAtual, mesAtual, 1));
 
-  // Executar todas as queries em paralelo para reduzir latência
+  // Executar todas as queries em paralelo (com paginação > 1000 linhas no saldo)
   const [
     { count: activeRentals },
     { count: availableVehicles },
     { count: rentedVehicles },
     { count: expiredRentals },
-    { data: movMes, error: movMesError },
-    { data: movSaldo, error: movSaldoError },
-    { data: manutencoes, error: manutencoesError }
+    movMes,
+    movSaldo,
+    manutencoes
   ] = await Promise.all([
     supabase.from('locacoes').select('*', { count: 'exact', head: true }).eq('status', 'ativa'),
     supabase.from('veiculos').select('*', { count: 'exact', head: true }).eq('status', 'disponivel'),
     supabase.from('veiculos').select('*', { count: 'exact', head: true }).eq('status', 'locado'),
     supabase.from('locacoes').select('*', { count: 'exact', head: true }).eq('status', 'ativa').lt('data_entrega', hojeStr),
-    // Movimentações só do mês atual (para receita do mês)
-    supabase.from('movimentacoes_financeiras')
-      .select('tipo, valor, categoria')
-      .eq('tipo', 'entrada')
-      .gte('data_movimentacao', primeiroDiaMes),
-    // Movimentações de todos os tempos (para saldo de caixa)
-    supabase.from('movimentacoes_financeiras').select('tipo, valor'),
-    supabase.from('manutencoes').select('valor'),
+    fetchAllPaginated(() =>
+      supabase.from('movimentacoes_financeiras')
+        .select('tipo, valor, categoria')
+        .eq('tipo', 'entrada')
+        .gte('data_movimentacao', primeiroDiaMes)
+    ),
+    fetchAllPaginated(() =>
+      supabase.from('movimentacoes_financeiras').select('tipo, valor')
+    ),
+    fetchAllPaginated(() =>
+      supabase.from('manutencoes').select('valor')
+    ),
   ]);
-
-  if (movMesError) throw movMesError;
-  if (movSaldoError) throw movSaldoError;
-  if (manutencoesError) throw manutencoesError;
 
   // Receita do mês (já filtrada no banco)
   const totalRevenue = (movMes || []).reduce((acc, mov) => acc + mov.valor, 0);

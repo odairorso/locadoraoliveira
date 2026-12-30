@@ -245,7 +245,7 @@ export default function Layout({ children }: LayoutProps) {
               <div>
                 <div className="flex items-center space-x-2">
                   <h1 className="text-xl font-extrabold text-white">Oliveira</h1>
-                  <span className="text-[9px] font-black text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">v2.7.1</span>
+                  <span className="text-[9px] font-black text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">v2.7.4</span>
                 </div>
                 <p className={`text-xs font-semibold ${isGold ? 'text-amber-400' : 'text-blue-400'}`}>Veículos App</p>
               </div>
@@ -392,13 +392,16 @@ export default function Layout({ children }: LayoutProps) {
         </header>
 
         {/* Content View */}
-        <main className="flex-1 p-3 sm:p-4 md:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-4 md:p-6 pb-24 md:pb-6 max-w-7xl w-full mx-auto">
           {children}
         </main>
       </div>
 
       {/* Mobile Bottom Navigation Bar */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0c1018]/95 backdrop-blur-2xl border-t border-slate-800 px-1 pt-1.5 pb-3 shadow-2xl">
+      <div
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0c1018]/95 backdrop-blur-2xl border-t border-slate-800 px-1 pt-2 shadow-2xl"
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 14px)' }}
+      >
         <div className="flex items-center justify-around">
           {/* 1. Início */}
           <Link

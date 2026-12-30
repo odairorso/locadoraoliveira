@@ -277,19 +277,32 @@ function buildCobrancaWhatsApp({ clienteNome, veiculoNome, placa, dataEntrega, d
   return linhas.join('\n');
 }
 
+async function fetchAllPaginated(queryFactory, pageSize = 1000) {
+  const all = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await queryFactory().range(from, from + pageSize - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+  return all;
+}
+
 async function fetchDashboardFinanceiro(supabase, inicioMes) {
-  const [{ data: movMes, error: e1 }, { data: movSaldo, error: e2 }, { data: manutencoes, error: e3 }] = await Promise.all([
-    supabase
-      .from('movimentacoes_financeiras')
-      .select('tipo, valor, categoria')
-      .eq('tipo', 'entrada')
-      .gte('data_movimentacao', inicioMes),
-    supabase.from('movimentacoes_financeiras').select('tipo, valor'),
-    supabase.from('manutencoes').select('valor'),
+  const [movMes, movSaldo, manutencoes] = await Promise.all([
+    fetchAllPaginated(() =>
+      supabase
+        .from('movimentacoes_financeiras')
+        .select('tipo, valor, categoria')
+        .eq('tipo', 'entrada')
+        .gte('data_movimentacao', inicioMes)
+    ),
+    fetchAllPaginated(() => supabase.from('movimentacoes_financeiras').select('tipo, valor')),
+    fetchAllPaginated(() => supabase.from('manutencoes').select('valor')),
   ]);
-  if (e1) throw e1;
-  if (e2) throw e2;
-  if (e3) throw e3;
 
   const receitaMes = Math.round((movMes || []).reduce((acc, m) => acc + Number(m.valor || 0), 0) * 100) / 100;
   const receitaSeguros = Math.round(
@@ -1023,7 +1036,10 @@ export default async function museRouter(endpoint, request, response) {
         const { data } = await supabase.from('veiculos').select('*').eq('id', body.veiculo_id).maybeSingle();
         veiculo = data;
       } else if (body.placa || body.veiculo) {
-        const { data: todosV } = await supabase.from('veiculos').select('*').limit(200);
+        const { data: todosV } = await supabase
+          .from('veiculos')
+          .select('id, marca, modelo, ano, placa, cor, valor_diaria, valor_veiculo, status')
+          .limit(200);
         const placaClean = String(body.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
         const buscaV = String(body.veiculo || '').trim().toLowerCase();
         veiculo = (todosV || []).find((v) =>
@@ -1350,7 +1366,10 @@ export default async function museRouter(endpoint, request, response) {
           const { data } = await supabase.from('veiculos').select('*').eq('id', body.veiculo_id).maybeSingle();
           veiculo = data;
         } else if (body.placa) {
-          const { data: todosV } = await supabase.from('veiculos').select('*').limit(200);
+          const { data: todosV } = await supabase
+            .from('veiculos')
+            .select('id, marca, modelo, ano, placa, cor, status')
+            .limit(200);
           const pClean = String(body.placa).replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
           veiculo = (todosV || []).find((v) => String(v.placa || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === pClean);
         }
