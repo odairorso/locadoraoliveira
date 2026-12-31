@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { updateVehicleStatusSafely } from './vehicleStatusGuard.mjs';
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
 const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY;
@@ -130,17 +131,13 @@ export default async function handler(request, response) {
         }
       }
 
-      // 4. If status changed to 'finalizada' or 'cancelada', update vehicle status
+      // 4. If status changed to 'finalizada' or 'cancelada', update vehicle status safely
       const newStatus = updateData.status;
       if (newStatus && (newStatus === 'finalizada' || newStatus === 'cancelada')) {
-        const { error: vehicleUpdateError } = await supabase
-          .from('veiculos')
-          .update({ status: 'disponivel' })
-          .eq('id', currentLocacao.veiculo_id);
-          
-        if (vehicleUpdateError) {
-            console.error('Erro ao atualizar status do veículo:', vehicleUpdateError);
-            // Log the error, but don't block the response
+        try {
+          await updateVehicleStatusSafely(supabase, currentLocacao.veiculo_id, id);
+        } catch (vehicleUpdateError) {
+          console.error('Erro ao atualizar status do veículo:', vehicleUpdateError);
         }
       }
 
@@ -201,14 +198,11 @@ export default async function handler(request, response) {
         throw deleteError;
       }
 
-      // QUARTO: Atualizar status do veículo
-      console.log('Atualizando status do veículo para disponível:', locacao.veiculo_id);
-      const { error: vehicleUpdateError } = await supabase.from('veiculos').update({ status: 'disponivel' }).eq('id', locacao.veiculo_id);
-      console.log('Erro ao atualizar veículo:', vehicleUpdateError);
-      
-      if (vehicleUpdateError) {
+      // QUARTO: Atualizar status do veículo com segurança (não libera se houver outra locação ativa)
+      try {
+        await updateVehicleStatusSafely(supabase, locacao.veiculo_id, id);
+      } catch (vehicleUpdateError) {
         console.error('Erro ao atualizar status do veículo após deletar locação:', vehicleUpdateError);
-        // Não bloqueia a resposta, mas loga o erro
       }
 
       console.log('Locação, vistorias e movimentações financeiras deletadas com sucesso');

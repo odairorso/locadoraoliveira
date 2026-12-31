@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { updateVehicleStatusSafely } from './vehicleStatusGuard.mjs';
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
 const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
@@ -60,15 +61,11 @@ export default async function handler(request, response) {
       return response.status(400).json({ success: false, error: 'Erro ao finalizar locação' });
     }
 
-    // Atualizar o status do veículo para "disponivel"
-    const { error: veiculoError } = await supabase
-      .from('veiculos')
-      .update({ status: 'disponivel' })
-      .eq('id', locacaoAtualizada.veiculo_id);
-
-    if (veiculoError) {
+    // Atualizar o status do veículo com segurança (não libera se houver outra locação ativa)
+    try {
+      await updateVehicleStatusSafely(supabase, locacaoAtualizada.veiculo_id, vistoria.locacao_id);
+    } catch (veiculoError) {
       console.error('Erro ao atualizar status do veículo:', veiculoError);
-      // Não retornamos erro aqui pois a locação já foi finalizada
     }
 
     return response.status(200).json({ 

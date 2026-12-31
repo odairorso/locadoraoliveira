@@ -6,6 +6,7 @@ import {
   formatDateBR,
 } from './contractPdfServer.mjs';
 import { generateRelatorioPdfBuffer } from './relatorioPdfServer.mjs';
+import { updateVehicleStatusSafely } from './vehicleStatusGuard.mjs';
 
 const PUBLIC_BASE_URL = (process.env.PUBLIC_APP_URL || 'https://www.oliveiraaluguelcarros.com.br').replace(/\/+$/, '');
 const CHAVE_PIX_PADRAO = '17909442000158';
@@ -1334,9 +1335,14 @@ export default async function museRouter(endpoint, request, response) {
         .single();
       if (error) throw error;
 
+      let statusVeiculoInfo = null;
       if (full.veiculo?.id) {
-        const novoStatusCarro = body.enviar_manutencao ? 'manutencao' : 'disponivel';
-        await supabase.from('veiculos').update({ status: novoStatusCarro }).eq('id', full.veiculo.id);
+        statusVeiculoInfo = await updateVehicleStatusSafely(
+          supabase,
+          full.veiculo.id,
+          locacaoId,
+          { enviarManutencao: Boolean(body.enviar_manutencao) }
+        );
       }
 
       let pagamentoRegistrado = null;
@@ -1360,7 +1366,10 @@ export default async function museRouter(endpoint, request, response) {
         pagamentoRegistrado = mov || { valor: valorPago, forma, recebido_por: recebidoPor };
       }
 
-      const reciboWhatsApp = `✅ *RECIBO DE DEVOLUÇÃO — OLIVEIRA VEÍCULOS*\nCliente: ${full.cliente?.nome || ''}\nVeículo: ${full.veiculo?.marca || ''} ${full.veiculo?.modelo || ''} (${full.veiculo?.placa || ''})\nPeríodo: ${formatDateBR(full.locacao.data_locacao)} a ${formatDateBR(dataDev)}\n${diasAtraso > 0 ? `Dias extras: ${diasAtraso} (${formatCurrencyBRL(valorAtraso)})\n` : ''}Total: *${formatCurrencyBRL(novoTotal)}*\n${body.forma_pagamento ? `Pagamento: ${body.forma_pagamento}\n` : ''}Obrigado pela preferência!`;
+      const avisoStatusVeiculo = statusVeiculoInfo?.mantidoLocado
+        ? `\n⚠️ ${statusVeiculoInfo.motivo}`
+        : '';
+      const reciboWhatsApp = `✅ *RECIBO DE DEVOLUÇÃO — OLIVEIRA VEÍCULOS*\nCliente: ${full.cliente?.nome || ''}\nVeículo: ${full.veiculo?.marca || ''} ${full.veiculo?.modelo || ''} (${full.veiculo?.placa || ''})\nPeríodo: ${formatDateBR(full.locacao.data_locacao)} a ${formatDateBR(dataDev)}\n${diasAtraso > 0 ? `Dias extras: ${diasAtraso} (${formatCurrencyBRL(valorAtraso)})\n` : ''}Total: *${formatCurrencyBRL(novoTotal)}*\n${body.forma_pagamento ? `Pagamento: ${body.forma_pagamento}\n` : ''}Obrigado pela preferência!${avisoStatusVeiculo}`;
 
       return response.json({
         success: true,
@@ -1368,6 +1377,10 @@ export default async function museRouter(endpoint, request, response) {
         dias_atraso: diasAtraso,
         valor_atraso: valorAtraso,
         total_final: novoTotal,
+        veiculo_status: statusVeiculoInfo?.status || null,
+        veiculo_status_mantido: statusVeiculoInfo?.mantidoLocado ? 'locado' : null,
+        outras_locacoes_ativas: statusVeiculoInfo?.outras_locacoes_ativas || [],
+        motivo_status_veiculo: statusVeiculoInfo?.motivo || null,
         pagamento_registrado: pagamentoRegistrado,
         recibo_whatsapp: reciboWhatsApp,
         mensagem_formatada_whatsapp: reciboWhatsApp,
@@ -1625,13 +1638,23 @@ export default async function museRouter(endpoint, request, response) {
       const { error } = await supabase.from('locacoes').delete().eq('id', locacaoId);
       if (error) throw error;
 
-      if (full.locacao.status === 'ativa' && full.veiculo?.id) {
-        await supabase.from('veiculos').update({ status: 'disponivel' }).eq('id', full.veiculo.id);
+      let statusVeiculoDel = null;
+      if (full.veiculo?.id) {
+        statusVeiculoDel = await updateVehicleStatusSafely(supabase, full.veiculo.id, locacaoId);
       }
 
-      const msgDel = `🗑️ Locação *#${locacaoId}* excluída com sucesso${full.veiculo ? ` e veículo *${full.veiculo.placa}* liberado` : ''}. ${auditStamp(body.responsavel)}`;
+      const infoCarroDel = full.veiculo
+        ? (statusVeiculoDel?.mantidoLocado
+            ? ` (${statusVeiculoDel.motivo})`
+            : ` e veículo *${full.veiculo.placa}* liberado`)
+        : '';
+      const msgDel = `🗑️ Locação *#${locacaoId}* excluída com sucesso${infoCarroDel}. ${auditStamp(body.responsavel)}`;
       return response.json({
         success: true,
+        veiculo_status: statusVeiculoDel?.status || null,
+        veiculo_status_mantido: statusVeiculoDel?.mantidoLocado ? 'locado' : null,
+        outras_locacoes_ativas: statusVeiculoDel?.outras_locacoes_ativas || [],
+        motivo_status_veiculo: statusVeiculoDel?.motivo || null,
         mensagem: msgDel,
         mensagem_formatada_whatsapp: msgDel,
       });
