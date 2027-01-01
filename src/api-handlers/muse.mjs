@@ -264,16 +264,34 @@ export async function handleMuseContratoPdf(request, response) {
   }
 }
 
-function buildCobrancaWhatsApp({ clienteNome, veiculoNome, placa, dataEntrega, diasAtraso, valorDevido, valorAtrasoEstimado }) {
+export function buildCobrancaWhatsApp({ clienteNome, veiculoNome, placa, dataEntrega, diasAtraso, saldoPendente = 0, valorAtrasoEstimado = 0 }) {
   const primeiroNome = String(clienteNome || 'cliente').trim().split(/\s+/)[0];
+  const saldo = Math.max(0, Math.round(Number(saldoPendente || 0) * 100) / 100);
+  const extras = Math.max(0, Math.round(Number(valorAtrasoEstimado || 0) * 100) / 100);
+  const totalRegularizar = Math.round((saldo + extras) * 100) / 100;
+
+  const blocoValores = saldo <= 0
+    ? [
+        `O valor do contrato original já consta como *pago* (saldo pendente: *R$ 0,00*).`,
+        `• Diárias extras estimadas pelo atraso: *${formatCurrencyBRL(extras)}*`,
+        `• Total estimado a regularizar (somente diárias extras): *${formatCurrencyBRL(totalRegularizar)}*`,
+      ]
+    : [
+        `• Saldo pendente do contrato original: *${formatCurrencyBRL(saldo)}*`,
+        `• Diárias extras estimadas pelo atraso: *${formatCurrencyBRL(extras)}*`,
+        `• Total estimado a regularizar: *${formatCurrencyBRL(totalRegularizar)}*`,
+      ];
+
   const linhas = [
     `Olá ${primeiroNome}, tudo bem? Aqui é da *Oliveira Veículos*.`,
     `Constatamos que a locação do veículo *${veiculoNome || 'veículo'}*${placa ? ` (placa *${placa}*)` : ''} venceu em *${formatDateBR(dataEntrega)}* (*${diasAtraso} dia(s) de atraso*).`,
-    `Valor em aberto: *${formatCurrencyBRL(valorDevido)}*${valorAtrasoEstimado > 0 ? ` (diárias extras estimadas: ${formatCurrencyBRL(valorAtrasoEstimado)})` : ''}.`,
+    ...blocoValores,
     `Para regularizar via *PIX*:`,
     `• Chave CNPJ: \`${CHAVE_PIX_PADRAO}\``,
     `• Favorecido: ${TITULAR_PIX_PADRAO}`,
-    `Por favor, nos envie o comprovante ou confirme a previsão de devolução/renovação. Obrigado!`,
+    saldo <= 0
+      ? `Por favor, confirme a previsão de devolução ou renovação do veículo e nos envie o comprovante das diárias extras. Obrigado!`
+      : `Por favor, nos envie o comprovante ou confirme a previsão de devolução/renovação. Obrigado!`,
   ];
   return linhas.join('\n');
 }
@@ -689,10 +707,11 @@ export default async function museRouter(endpoint, request, response) {
     if (endpoint === 'muse-resumo') {
       const hoje = todayISO();
       const inicioMes = `${hoje.slice(0, 7)}-01`;
-      const [{ data: veiculos }, { data: locacoes }, { data: clientes }, fin] = await Promise.all([
+      const [{ data: veiculos }, { data: locacoes }, { data: clientes }, { data: movsLoc }, fin] = await Promise.all([
         supabase.from('veiculos').select('id, marca, modelo, placa, ano, valor_diaria, status'),
         supabase.from('locacoes').select('id, cliente_id, veiculo_id, data_locacao, data_entrega, valor_diaria, valor_total, valor_caucao, status'),
         supabase.from('clientes').select('id, nome, documento, celular'),
+        supabase.from('movimentacoes_financeiras').select('locacao_id, tipo, valor').not('locacao_id', 'is', null),
         fetchDashboardFinanceiro(supabase, inicioMes),
       ]);
 
@@ -700,6 +719,12 @@ export default async function museRouter(endpoint, request, response) {
       const lList = locacoes || [];
       const cMap = new Map((clientes || []).map((c) => [c.id, c]));
       const vMap = new Map(vList.map((v) => [v.id, v]));
+      const pagoPorLocResumo = new Map();
+      (movsLoc || []).forEach((m) => {
+        if (m.locacao_id && String(m.tipo || '').toLowerCase() === 'entrada') {
+          pagoPorLocResumo.set(m.locacao_id, (pagoPorLocResumo.get(m.locacao_id) || 0) + Number(m.valor || 0));
+        }
+      });
 
       const ativas = lList.filter((l) => l.status === 'ativa');
       const atrasadas = ativas.filter((l) => l.data_entrega && String(l.data_entrega).slice(0, 10) < hoje);
@@ -746,6 +771,10 @@ export default async function museRouter(endpoint, request, response) {
             const diasAtraso = diffDays(entregaIso, hoje);
             const valorAtrasoEstimado = Math.round(diasAtraso * Number(l.valor_diaria || 0) * 100) / 100;
             const veiculoNome = v ? `${v.marca} ${v.modelo} ${v.ano || ''}`.trim() : 'Veículo';
+            const valorTotal = Number(l.valor_total || 0);
+            const valorPago = Math.round((pagoPorLocResumo.get(l.id) || 0) * 100) / 100;
+            const saldoPendente = Math.max(0, Math.round((valorTotal - valorPago) * 100) / 100);
+            const totalEstimadoRegularizar = Math.round((saldoPendente + valorAtrasoEstimado) * 100) / 100;
             return {
               id: l.id,
               cliente_nome: c?.nome || null,
@@ -755,8 +784,11 @@ export default async function museRouter(endpoint, request, response) {
               veiculo_placa: v?.placa || null,
               data_entrega: formatDateBR(l.data_entrega),
               dias_atraso: diasAtraso,
-              valor_total: Number(l.valor_total || 0),
+              valor_total: valorTotal,
+              valor_pago: valorPago,
+              saldo_pendente: saldoPendente,
               valor_atraso_estimado: valorAtrasoEstimado,
+              total_estimado_regularizar: totalEstimadoRegularizar,
               contrato_pdf_url: buildContractPdfUrl(l.id),
               mensagem_cobranca_whatsapp: buildCobrancaWhatsApp({
                 clienteNome: c?.nome,
@@ -764,7 +796,7 @@ export default async function museRouter(endpoint, request, response) {
                 placa: v?.placa,
                 dataEntrega: l.data_entrega,
                 diasAtraso,
-                valorDevido: Number(l.valor_total || 0),
+                saldoPendente,
                 valorAtrasoEstimado,
               }),
             };
@@ -834,8 +866,10 @@ export default async function museRouter(endpoint, request, response) {
           contrato_pdf_url: buildContractPdfUrl(l.id),
         };
         if (diasAtraso > 0) {
+          const totalEstimadoRegularizar = Math.round((saldoPendente + valorAtrasoEstimado) * 100) / 100;
           base.dias_atraso = diasAtraso;
           base.valor_atraso_estimado = valorAtrasoEstimado;
+          base.total_estimado_regularizar = totalEstimadoRegularizar;
           base.chave_pix = CHAVE_PIX_PADRAO;
           base.mensagem_cobranca_whatsapp = buildCobrancaWhatsApp({
             clienteNome: c?.nome,
@@ -843,7 +877,7 @@ export default async function museRouter(endpoint, request, response) {
             placa: v?.placa,
             dataEntrega: l.data_entrega,
             diasAtraso,
-            valorDevido: saldoPendente > 0 ? saldoPendente : valorTotal,
+            saldoPendente,
             valorAtrasoEstimado,
           });
         }
