@@ -7,6 +7,7 @@ import {
 } from './contractPdfServer.mjs';
 import { generateRelatorioPdfBuffer } from './relatorioPdfServer.mjs';
 import { updateVehicleStatusSafely } from './vehicleStatusGuard.mjs';
+import { fetchAllPaginated } from './supabaseClient.mjs';
 
 const PUBLIC_BASE_URL = (process.env.PUBLIC_APP_URL || 'https://www.oliveiraaluguelcarros.com.br').replace(/\/+$/, '');
 const CHAVE_PIX_PADRAO = '17909442000158';
@@ -294,20 +295,6 @@ export function buildCobrancaWhatsApp({ clienteNome, veiculoNome, placa, dataEnt
       : `Por favor, nos envie o comprovante ou confirme a previsão de devolução/renovação. Obrigado!`,
   ];
   return linhas.join('\n');
-}
-
-async function fetchAllPaginated(queryFactory, pageSize = 1000) {
-  const all = [];
-  let from = 0;
-  while (true) {
-    const { data, error } = await queryFactory().range(from, from + pageSize - 1);
-    if (error) throw error;
-    if (!data || data.length === 0) break;
-    all.push(...data);
-    if (data.length < pageSize) break;
-    from += pageSize;
-  }
-  return all;
 }
 
 async function fetchDashboardFinanceiro(supabase, inicioMes) {

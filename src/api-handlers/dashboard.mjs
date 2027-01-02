@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { fetchAllPaginated } from './supabaseClient.mjs';
 
 // Vercel-compatible handler
 export default async function handler(request, response) {
@@ -49,20 +50,6 @@ function getLocalYmd(date) {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
-}
-
-async function fetchAllPaginated(queryFactory, pageSize = 1000) {
-  const all = [];
-  let from = 0;
-  while (true) {
-    const { data, error } = await queryFactory().range(from, from + pageSize - 1);
-    if (error) throw error;
-    if (!data || data.length === 0) break;
-    all.push(...data);
-    if (data.length < pageSize) break;
-    from += pageSize;
-  }
-  return all;
 }
 
 async function handleBasicStats(supabase, response) {
