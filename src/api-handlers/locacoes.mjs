@@ -73,7 +73,21 @@ function formatCpfCnpj(value, tipoDocGuess) {
   return value;
 }
 
-function generateContractHTML(contractData) {
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function generateContractHTML(rawContractData) {
+  // Escapa todos os campos dinâmicos antes de interpolar no HTML (evita XSS)
+  const contractData = Object.fromEntries(
+    Object.entries(rawContractData || {}).map(([k, v]) => [k, v == null ? '' : escapeHtml(v)])
+  );
+
   // Helper for conditional rendering of observations
   const observacoesHTML = contractData.observacoes
     ? `<div style="margin: 20px 0;">
